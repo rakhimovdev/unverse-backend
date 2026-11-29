@@ -15,6 +15,7 @@ const WritingResult = require("../models/WritingResult");
 const { getAdminResults } = require("../controllers/resultController");
 const { normalizeStoredWritingResult } = require("../services/writingAssessmentService");
 const { serializeUser } = require("../utils/userSerializer");
+const createTestImportRouter = require("./testImport");
 const {
     applyProDuration,
     checkAndExpirePro,
@@ -45,6 +46,8 @@ const safeCount = async (Model, filter = {}) => {
 };
 
 router.get("/results", auth, adminOnly, getAdminResults);
+
+router.use("/tests/import-file", createTestImportRouter());
 
 // =====================
 // Admin: Search user by email
