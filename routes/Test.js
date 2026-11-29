@@ -4,6 +4,7 @@ const sanitizeHtml = require("sanitize-html");
 const auth = require("../middleware/auth");
 const requireRoles = require("../middleware/requireRoles");
 const { getOptionalAuthPayload } = require("../utils/jwt");
+const { sanitizeTestHtml } = require("../utils/sanitizeTestHtml");
 
 const isValidMode = m => ["full", "part"].includes(m);
 
@@ -54,7 +55,7 @@ router.post("/upload", auth, requireRoles("teacher", "admin"), async (req, res) 
                 passageNumber: i + 1,
                 readingText:
                     mode === "part" && i !== 0 ? "" : cleanHTML,
-                testText: p.testText || "",
+                testText: sanitizeTestHtml(p.testText || ""),
                 questions: Array.isArray(p.questions)
                     ? p.questions.map((q) => ({
                         question: q.question || "",

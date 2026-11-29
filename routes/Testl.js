@@ -7,6 +7,7 @@ const auth = require("../middleware/auth");
 const requireRoles = require("../middleware/requireRoles");
 const Listening = require("../models/Testl");
 const { getOptionalAuthPayload } = require("../utils/jwt");
+const { sanitizeTestHtml } = require("../utils/sanitizeTestHtml");
 const router = express.Router();
 
 const getRoleFromReq = (req) => getOptionalAuthPayload(req)?.role || null;
@@ -156,8 +157,8 @@ router.post(
 
                     return {
                         partNumber: index + 1,
-                        transcript: part?.transcript || "",
-                        testText: part?.testText || "",
+                        transcript: sanitizeTestHtml(part?.transcript || ""),
+                        testText: sanitizeTestHtml(part?.testText || ""),
                         questions: Array.isArray(part?.questions) ? part.questions : [],
                         imagePath:
                             imageUpload || !imageFile
@@ -186,8 +187,12 @@ router.post(
 
             const newTest = new Listening({
                 title: req.body.title,
-                transcript: parts[0]?.transcript || req.body.transcript || "",
-                testText: parts[0]?.testText || req.body.testText || "",
+                transcript: sanitizeTestHtml(
+                    parts[0]?.transcript || req.body.transcript || ""
+                ),
+                testText: sanitizeTestHtml(
+                    parts[0]?.testText || req.body.testText || ""
+                ),
                 audioPath:
                     mainAudioUpload || !mainAudioFile
                         ? null

@@ -1,4 +1,6 @@
 const { SYSTEM_PROMPT, TEST_JSON_SCHEMA } = require("../testImportSchema");
+const { TestImportError } = require("../testImportError");
+const { getMaxOutputTokens } = require("./tokenLimit");
 
 const getSystemPrompt = (systemPrompt, responseSchema) =>
     `${systemPrompt}\n\nJSON Schema:\n${JSON.stringify(responseSchema)}`;
@@ -8,7 +10,8 @@ const createOpenAiAdapter = ({
     model,
     systemPrompt = SYSTEM_PROMPT,
     responseSchema = TEST_JSON_SCHEMA,
-    schemaName = "ielts_test"
+    schemaName = "ielts_test",
+    maxOutputTokens = getMaxOutputTokens()
 }) => async ({ text, fileBuffer, mimeType, signal }) => {
     const userContent = [{
         type: "text",
@@ -27,6 +30,7 @@ const createOpenAiAdapter = ({
     const response = await client.chat.completions.create(
         {
             model,
+            max_completion_tokens: maxOutputTokens,
             messages: [
                 {
                     role: "system",
@@ -47,6 +51,12 @@ const createOpenAiAdapter = ({
     );
 
     const content = response.choices?.[0]?.message?.content;
+    if (response.choices?.[0]?.finish_reason === "length") {
+        throw new TestImportError(
+            "Natija juda uzun bo'ldi va uzilib qoldi. Faylni passage bo'yicha bo'lib yuklang.",
+            422
+        );
+    }
     if (typeof content !== "string") {
         throw new Error("OpenAI returned no structured test content.");
     }

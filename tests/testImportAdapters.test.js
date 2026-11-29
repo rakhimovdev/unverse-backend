@@ -9,6 +9,7 @@ const {
 } = require("../services/testImportSchema");
 const { createAnthropicAdapter } = require("../services/testImportProviders/anthropic");
 const { createOpenAiAdapter } = require("../services/testImportProviders/openai");
+const { TestImportError } = require("../services/testImportError");
 
 const validJson = JSON.stringify({ name: null, passages: [] });
 
@@ -31,7 +32,11 @@ test("OpenAI adapter sends shared prompt and structured JSON schema", async () =
             }
         }
     };
-    const adapter = createOpenAiAdapter({ client, model: "test-model" });
+    const adapter = createOpenAiAdapter({
+        client,
+        model: "test-model",
+        maxOutputTokens: 8000
+    });
     const signal = new AbortController().signal;
 
     const output = await adapter({ text: "Question text", signal });
@@ -43,6 +48,7 @@ test("OpenAI adapter sends shared prompt and structured JSON schema", async () =
         total_tokens: 10
     });
     assert.equal(request.payload.model, "test-model");
+    assert.equal(request.payload.max_completion_tokens, 8000);
     assert.equal(
         request.payload.messages[0].content.includes(SYSTEM_PROMPT),
         true
@@ -152,4 +158,57 @@ test("Anthropic adapter accepts Listening prompt and schema configuration", asyn
     assert.equal(request.system.includes(LISTENING_SYSTEM_PROMPT), true);
     assert.equal(request.system.includes('"parts"'), true);
     assert.equal(request.system.includes("Do not wrap the JSON in Markdown fences."), true);
+});
+
+test("OpenAI truncation is returned as a readable 422", async () => {
+    const adapter = createOpenAiAdapter({
+        client: {
+            chat: {
+                completions: {
+                    create: async () => ({
+                        choices: [{
+                            finish_reason: "length",
+                            message: { content: "" }
+                        }]
+                    })
+                }
+            }
+        },
+        model: "test-model"
+    });
+
+    await assert.rejects(
+        adapter({ text: "question text" }),
+        (error) =>
+            error instanceof TestImportError &&
+            error.statusCode === 422 &&
+            /Natija juda uzun bo'ldi/.test(error.message)
+    );
+});
+
+test("Anthropic truncation is returned as a readable 422", async () => {
+    let request;
+    const adapter = createAnthropicAdapter({
+        client: {
+            messages: {
+                create: async (payload) => {
+                    request = payload;
+                    return {
+                        stop_reason: "max_tokens",
+                        content: [{ type: "text", text: "{}" }]
+                    };
+                }
+            }
+        },
+        model: "test-model"
+    });
+
+    await assert.rejects(
+        adapter({ text: "question text" }),
+        (error) =>
+            error instanceof TestImportError &&
+            error.statusCode === 422 &&
+            /Natija juda uzun bo'ldi/.test(error.message)
+    );
+    assert.equal(request.max_tokens, 8000);
 });

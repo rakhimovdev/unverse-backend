@@ -8,13 +8,23 @@ const { decodeHTML } = require("entities");
 const { TextDecoder } = require("node:util");
 
 const {
+    LISTENING_GROUPS_SCHEMA,
+    LISTENING_PART_SYSTEM_PROMPT,
     LISTENING_SYSTEM_PROMPT,
     LISTENING_TEST_JSON_SCHEMA,
+    READING_GROUPS_SCHEMA,
+    READING_PASSAGE_SYSTEM_PROMPT,
     SYSTEM_PROMPT,
     TEST_JSON_SCHEMA
 } = require("./testImportSchema");
 const { createAnthropicAdapter } = require("./testImportProviders/anthropic");
 const { createOpenAiAdapter } = require("./testImportProviders/openai");
+const { TestImportError } = require("./testImportError");
+const {
+    countReadingPassageHeadings,
+    splitListeningText,
+    splitReadingText
+} = require("./testImportSplit");
 
 const MAX_FILE_SIZE = 15 * 1024 * 1024;
 const REQUEST_TIMEOUT_MS = 120000;
@@ -59,12 +69,18 @@ const moduleConfigs = {
     reading: {
         systemPrompt: SYSTEM_PROMPT,
         responseSchema: TEST_JSON_SCHEMA,
-        schemaName: "ielts_test"
+        schemaName: "ielts_test",
+        groupsSystemPrompt: READING_PASSAGE_SYSTEM_PROMPT,
+        groupsSchema: READING_GROUPS_SCHEMA,
+        groupsSchemaName: "ielts_reading_groups"
     },
     listening: {
         systemPrompt: LISTENING_SYSTEM_PROMPT,
         responseSchema: LISTENING_TEST_JSON_SCHEMA,
-        schemaName: "ielts_listening_test"
+        schemaName: "ielts_listening_test",
+        groupsSystemPrompt: LISTENING_PART_SYSTEM_PROMPT,
+        groupsSchema: LISTENING_GROUPS_SCHEMA,
+        groupsSchemaName: "ielts_listening_groups"
     }
 };
 const validators = Object.fromEntries(
@@ -73,14 +89,12 @@ const validators = Object.fromEntries(
         ajv.compile(config.responseSchema)
     ])
 );
-
-class TestImportError extends Error {
-    constructor(message, statusCode = 502) {
-        super(message);
-        this.name = "TestImportError";
-        this.statusCode = statusCode;
-    }
-}
+const groupsValidators = Object.fromEntries(
+    Object.entries(moduleConfigs).map(([module, config]) => [
+        module,
+        ajv.compile(config.groupsSchema)
+    ])
+);
 
 const getFileExtension = (filename) =>
     String(filename || "").split(".").pop().toLowerCase();
@@ -412,6 +426,33 @@ const sanitizePassageHtml = (testJson) => ({
     }))
 });
 
+const LISTENING_HTML_TAGS = [
+    "p",
+    "strong",
+    "h3",
+    "br",
+    "ul",
+    "li",
+    "table",
+    "thead",
+    "tbody",
+    "tr",
+    "th",
+    "td"
+];
+
+const sanitizeListeningGroups = (groups) =>
+    groups.map((group) => ({
+        ...group,
+        template:
+            group.template === null
+                ? null
+                : sanitizeHtml(group.template, {
+                    allowedTags: LISTENING_HTML_TAGS,
+                    allowedAttributes: {}
+                })
+    }));
+
 const sanitizeListeningHtml = (testJson) => ({
     ...testJson,
     parts: testJson.parts.map((part) => ({
@@ -420,47 +461,417 @@ const sanitizeListeningHtml = (testJson) => ({
             part.transcript === null
                 ? null
                 : sanitizeHtml(part.transcript, {
-                    allowedTags: [
-                        "p",
-                        "strong",
-                        "h3",
-                        "br",
-                        "ul",
-                        "li",
-                        "table",
-                        "thead",
-                        "tbody",
-                        "tr",
-                        "th",
-                        "td"
-                    ],
+                    allowedTags: LISTENING_HTML_TAGS,
                     allowedAttributes: {}
                 }),
-        groups: part.groups.map((group) => ({
-            ...group,
-            template:
-                group.template === null
-                    ? null
-                    : sanitizeHtml(group.template, {
-                        allowedTags: [
-                            "p",
-                            "strong",
-                            "h3",
-                            "br",
-                            "ul",
-                            "li",
-                            "table",
-                            "thead",
-                            "tbody",
-                            "tr",
-                            "th",
-                            "td"
-                        ],
-                        allowedAttributes: {}
-                    })
-        }))
+        groups: sanitizeListeningGroups(part.groups)
     }))
 });
+
+const escapeHtml = (value) =>
+    String(value)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+
+const buildReadingHtml = (title, bodyText) => {
+    const paragraphs = String(bodyText || "")
+        .split(/\n\s*\n/)
+        .map((paragraph) => paragraph.trim())
+        .filter(Boolean)
+        .map(
+            (paragraph) =>
+                `<p>${paragraph
+                    .split("\n")
+                    .map((line) => escapeHtml(line.trim()))
+                    .join("<br>")}</p>`
+        );
+    if (title) {
+        paragraphs.unshift(`<p><strong>${escapeHtml(title)}</strong></p>`);
+    }
+    return paragraphs.join("");
+};
+
+const addWarning = (warnings, warning) => {
+    if (!warnings.includes(warning)) warnings.push(warning);
+};
+
+const normalizeAnswer = (answer, group, item, warnings, location) => {
+    if (answer === null || answer === undefined) return null;
+
+    const trimmed = String(answer).trim();
+    if (!trimmed) return "";
+    const type = group.type;
+
+    if (type === "mcq") {
+        const normalized = trimmed.toUpperCase();
+        const optionLabels =
+            Array.isArray(item.options) && item.options.length
+                ? item.options.map((_, index) =>
+                    String.fromCharCode(65 + index)
+                )
+                : Array.isArray(group.options) &&
+                    group.options.every((option) => /^[A-Z]$/i.test(option))
+                    ? group.options.map((option) => option.toUpperCase())
+                    : [];
+        if (optionLabels.length && !optionLabels.includes(normalized)) {
+            addWarning(
+                warnings,
+                `${location} has an MCQ answer that is not one of its option letters.`
+            );
+            return null;
+        }
+        return normalized;
+    }
+
+    if (type === "checkbox") {
+        const normalized = trimmed
+            .replace(/\band\b/gi, ",")
+            .split(/[,/&+]/)
+            .map((option) => option.trim().toUpperCase())
+            .filter(Boolean)
+            .join(", ");
+        const allowed = Array.isArray(group.options)
+            ? group.options.map((option) => option.trim().toUpperCase())
+            : [];
+        if (
+            allowed.length &&
+            normalized.split(", ").some((option) => !allowed.includes(option))
+        ) {
+            addWarning(
+                warnings,
+                `${location} has a checkbox answer that is not in its options.`
+            );
+            return null;
+        }
+        return normalized;
+    }
+
+    if (type === "matching") {
+        const options = Array.isArray(group.options) ? group.options : [];
+        const match = options.find(
+            (option) => option.trim().toLowerCase() === trimmed.toLowerCase()
+        );
+        if (options.length && !match) {
+            addWarning(
+                warnings,
+                `${location} has a matching answer that is not one of its option labels.`
+            );
+            return null;
+        }
+        return match || trimmed;
+    }
+
+    if (type === "tfng" || type === "ynng") {
+        const normalized = trimmed.toUpperCase();
+        const aliases =
+            type === "tfng"
+                ? {
+                    TRUE: "True",
+                    T: "True",
+                    FALSE: "False",
+                    F: "False",
+                    "NOT GIVEN": "Not Given",
+                    NG: "Not Given"
+                }
+                : {
+                    YES: "Yes",
+                    Y: "Yes",
+                    NO: "No",
+                    N: "No",
+                    "NOT GIVEN": "Not Given",
+                    NG: "Not Given"
+                };
+        return aliases[normalized] || trimmed;
+    }
+
+    if (type === "short") {
+        return trimmed
+            .split("/")
+            .map((alternative) => alternative.trim())
+            .filter(Boolean)
+            .join(" / ");
+    }
+
+    return trimmed;
+};
+
+const normalizeGroups = (groups, answerKeyExists, warnings, location) =>
+    groups.map((group) => ({
+        ...group,
+        items: group.items.map((item) => {
+            const itemLocation = `${location}, question ${item.number}`;
+            const answer = normalizeAnswer(
+                item.answer,
+                group,
+                item,
+                warnings,
+                itemLocation
+            );
+            if (answerKeyExists && answer === null) {
+                addWarning(
+                    warnings,
+                    `${itemLocation} has no answer although an answer key was found.`
+                );
+            }
+            return { ...item, answer };
+        })
+    }));
+
+const addQuestionNumberWarnings = (groupsBySection, warnings) => {
+    const numbers = [];
+    groupsBySection.forEach(({ groups, label }) => {
+        if (!groups.length) {
+            addWarning(warnings, `${label} has no question groups.`);
+        }
+        groups.forEach((group) => {
+            group.items.forEach((item) => numbers.push(item.number));
+        });
+    });
+
+    const seen = new Set();
+    const uniqueNumbers = [];
+    numbers.forEach((number) => {
+        if (seen.has(number)) {
+            addWarning(warnings, `Question number ${number} is duplicated.`);
+            return;
+        }
+        seen.add(number);
+        uniqueNumbers.push(number);
+    });
+    uniqueNumbers.sort((left, right) => left - right);
+
+    if (uniqueNumbers.length && uniqueNumbers[0] !== 1) {
+        addWarning(
+            warnings,
+            `Question numbering starts at ${uniqueNumbers[0]}, not 1.`
+        );
+    }
+    for (let index = 1; index < uniqueNumbers.length; index += 1) {
+        if (uniqueNumbers[index] !== uniqueNumbers[index - 1] + 1) {
+            addWarning(
+                warnings,
+                `Question numbering has a gap between ${uniqueNumbers[index - 1]} and ${uniqueNumbers[index]}.`
+            );
+        }
+    }
+};
+
+const createUsageTracker = (onUsage) => {
+    const usage = {};
+    let hasUsage = false;
+    return {
+        add(nextUsage) {
+            if (!nextUsage || typeof nextUsage !== "object") return;
+            hasUsage = true;
+            Object.entries(nextUsage).forEach(([key, value]) => {
+                if (typeof value === "number") {
+                    usage[key] = (usage[key] || 0) + value;
+                } else if (usage[key] === undefined) {
+                    usage[key] = value;
+                }
+            });
+            if (typeof onUsage === "function") {
+                onUsage({ ...usage });
+            }
+        }
+    };
+};
+
+const getOutputContent = (output) =>
+    output && typeof output === "object" ? output.content : output;
+
+const extractValidatedJson = async ({
+    input,
+    config,
+    validator,
+    injectedAdapter,
+    provider,
+    model,
+    openaiClient,
+    anthropicClient,
+    controller,
+    usageTracker,
+    location
+}) => {
+    const adapter =
+        injectedAdapter ||
+        createProviderAdapter({
+            provider,
+            model,
+            systemPrompt: config.systemPrompt,
+            responseSchema: config.responseSchema,
+            schemaName: config.schemaName,
+            openaiClient,
+            anthropicClient
+        });
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+        let output;
+        try {
+            output = await requestWithRetry(adapter, {
+                ...input,
+                signal: controller.signal
+            });
+            if (output && typeof output === "object") {
+                usageTracker.add(output.usage);
+            }
+        } catch (error) {
+            if (controller.signal.aborted) {
+                throw new TestImportError(
+                    "The AI request timed out after 120 seconds. Please try again.",
+                    504
+                );
+            }
+            throw error;
+        }
+
+        try {
+            const parsed = parseModelJson(getOutputContent(output));
+            if (!validator(parsed)) {
+                const validationMessage = ajv.errorsText(validator.errors, {
+                    separator: "; "
+                });
+                if (attempt === 0) continue;
+                throw new TestImportError(
+                    `${location ? `${location}: ` : ""}The AI response did not match the test format after retrying: ${validationMessage}`,
+                    422
+                );
+            }
+            return parsed;
+        } catch (error) {
+            if (error instanceof TestImportError) throw error;
+            if (attempt === 1) {
+                throw new TestImportError(
+                    `${location ? `${location}: ` : ""}The AI returned invalid JSON after retrying. Please check the file and try again.`,
+                    422
+                );
+            }
+        }
+    }
+
+    throw new TestImportError(
+        `${location ? `${location}: ` : ""}The AI could not produce a valid test. Please try again.`,
+        422
+    );
+};
+
+const hasAnswerKey = (text) =>
+    /^\s*(?:ANSWERS?|ANSWER\s*KEY|KEY)\b/im.test(String(text || ""));
+
+const buildPassagePromptText = (questionsText, answerKeyText) => {
+    const source = questionsText || "No question text was found for this passage.";
+    if (!answerKeyText) return source;
+    return `${source}\n\nAnswer key (use only the answers for question numbers that appear in these questions):\n${answerKeyText}`;
+};
+
+const runSplitReadingImport = async ({
+    split,
+    options,
+    controller,
+    usageTracker
+}) => {
+    const warnings = [];
+    const passages = [];
+
+    for (const passage of split.passages) {
+        const label = `Passage ${passage.number}`;
+        const result = await extractValidatedJson({
+            input: {
+                text: buildPassagePromptText(
+                    passage.questionsText,
+                    split.answerKeyText
+                )
+            },
+            config: {
+                systemPrompt: moduleConfigs.reading.groupsSystemPrompt,
+                responseSchema: moduleConfigs.reading.groupsSchema,
+                schemaName: moduleConfigs.reading.groupsSchemaName
+            },
+            validator: groupsValidators.reading,
+            ...options,
+            controller,
+            usageTracker,
+            location: label
+        });
+        const groups = normalizeGroups(
+            result.groups,
+            Boolean(split.answerKeyText),
+            warnings,
+            label
+        );
+        passages.push({
+            readingHtml: buildReadingHtml(passage.title, passage.bodyText),
+            groups
+        });
+    }
+
+    addQuestionNumberWarnings(
+        passages.map((passage, index) => ({
+            groups: passage.groups,
+            label: `Passage ${split.passages[index].number}`
+        })),
+        warnings
+    );
+    return { name: null, passages, warnings };
+};
+
+const runSplitListeningImport = async ({
+    split,
+    options,
+    controller,
+    usageTracker
+}) => {
+    const warnings = [];
+    const parts = [];
+
+    for (const part of split.parts) {
+        const label = `Part ${part.number}`;
+        const result = await extractValidatedJson({
+            input: {
+                text: buildPassagePromptText(part.text, split.answerKeyText)
+            },
+            config: {
+                systemPrompt: moduleConfigs.listening.groupsSystemPrompt,
+                responseSchema: moduleConfigs.listening.groupsSchema,
+                schemaName: moduleConfigs.listening.groupsSchemaName
+            },
+            validator: groupsValidators.listening,
+            ...options,
+            controller,
+            usageTracker,
+            location: label
+        });
+        parts.push({
+            transcript:
+                part.transcript === null
+                    ? null
+                    : sanitizeHtml(part.transcript, {
+                        allowedTags: LISTENING_HTML_TAGS,
+                        allowedAttributes: {}
+                    }),
+            groups: sanitizeListeningGroups(
+                normalizeGroups(
+                    result.groups,
+                    Boolean(split.answerKeyText),
+                    warnings,
+                    label
+                )
+            )
+        });
+    }
+
+    addQuestionNumberWarnings(
+        parts.map((part, index) => ({
+            groups: part.groups,
+            label: `Part ${split.parts[index].number}`
+        })),
+        warnings
+    );
+    return { name: null, parts, warnings };
+};
 
 const extractTestFromFile = async (
     input,
@@ -485,86 +896,126 @@ const extractTestFromFile = async (
         throw new TestImportError("AI_MODEL must be configured.", 503);
     }
 
-    const adapter =
-        injectedAdapter ||
-        createProviderAdapter({
-            provider,
-            model,
-            ...moduleConfig,
-            openaiClient,
-            anthropicClient
-        });
-
     const controller = new AbortController();
-    const validateTestJson = validators[module];
+    const usageTracker = createUsageTracker(onUsage);
+    const options = {
+        injectedAdapter,
+        provider,
+        model,
+        openaiClient,
+        anthropicClient
+    };
     const timeout = setTimeout(
         () => controller.abort(),
         REQUEST_TIMEOUT_MS
     );
 
     try {
-        for (let attempt = 0; attempt < 2; attempt += 1) {
-            let output;
-            try {
-                output = await requestWithRetry(adapter, {
-                    ...input,
-                    signal: controller.signal
+        if (module === "reading" && typeof input?.text === "string") {
+            const split = splitReadingText(input.text);
+            if (split) {
+                return await runSplitReadingImport({
+                    split,
+                    options,
+                    controller,
+                    usageTracker
                 });
-                if (
-                    typeof onUsage === "function" &&
-                    output &&
-                    typeof output === "object"
-                ) {
-                    onUsage(output.usage || null);
-                }
-            } catch (error) {
-                if (controller.signal.aborted) {
-                    throw new TestImportError(
-                        "The AI request timed out after 120 seconds. Please try again.",
-                        504
-                    );
-                }
-                throw error;
-            }
-
-            try {
-                const content =
-                    output && typeof output === "object"
-                        ? output.content
-                        : output;
-                const testJson = parseModelJson(content);
-                if (!validateTestJson(testJson)) {
-                    const validationMessage = ajv.errorsText(
-                        validateTestJson.errors,
-                        { separator: "; " }
-                    );
-                    if (attempt === 0) continue;
-                    throw new TestImportError(
-                        `The AI response did not match the test format after retrying: ${validationMessage}`,
-                        422
-                    );
-                }
-                return module === "listening"
-                    ? sanitizeListeningHtml(testJson)
-                    : sanitizePassageHtml(testJson);
-            } catch (error) {
-                if (error instanceof TestImportError) throw error;
-                if (attempt === 1) {
-                    throw new TestImportError(
-                        "The AI returned invalid JSON after retrying. Please check the file and try again.",
-                        422
-                    );
-                }
             }
         }
+
+        if (module === "listening" && typeof input?.text === "string") {
+            const split = splitListeningText(input.text);
+            if (split) {
+                return await runSplitListeningImport({
+                    split,
+                    options,
+                    controller,
+                    usageTracker
+                });
+            }
+        }
+
+        const config = {
+            systemPrompt: moduleConfig.systemPrompt,
+            responseSchema: moduleConfig.responseSchema,
+            schemaName: moduleConfig.schemaName
+        };
+        const testJson = await extractValidatedJson({
+            input,
+            config,
+            validator: validators[module],
+            ...options,
+            controller,
+            usageTracker
+        });
+        const answerKeyExists = hasAnswerKey(input?.text);
+
+        if (module === "listening") {
+            const sanitized = sanitizeListeningHtml(testJson);
+            const warnings = [];
+            const parts = sanitized.parts.map((part, index) => ({
+                ...part,
+                groups: normalizeGroups(
+                    part.groups,
+                    answerKeyExists,
+                    warnings,
+                    `Part ${index + 1}`
+                )
+            }));
+            addQuestionNumberWarnings(
+                parts.map((part, index) => ({
+                    groups: part.groups,
+                    label: `Part ${index + 1}`
+                })),
+                warnings
+            );
+            return { ...sanitized, parts, warnings };
+        }
+
+        let extracted = testJson;
+        const passageCount = countReadingPassageHeadings(input?.text);
+        if (typeof input?.text === "string" && passageCount > extracted.passages.length) {
+            extracted = await extractValidatedJson({
+                input,
+                config,
+                validator: validators[module],
+                ...options,
+                controller,
+                usageTracker
+            });
+        }
+
+        const warnings = [];
+        const normalized = {
+            ...extracted,
+            passages: extracted.passages.map((passage, index) => ({
+                ...passage,
+                groups: normalizeGroups(
+                    passage.groups,
+                    answerKeyExists,
+                    warnings,
+                    `Passage ${index + 1}`
+                )
+            }))
+        };
+        const sanitized = sanitizePassageHtml(normalized);
+        if (passageCount > sanitized.passages.length) {
+            addWarning(
+                warnings,
+                `The input contains ${passageCount} passage headings but the AI returned ${sanitized.passages.length} passages.`
+            );
+        }
+        addQuestionNumberWarnings(
+            sanitized.passages.map((passage, index) => ({
+                groups: passage.groups,
+                label: `Passage ${index + 1}`
+            })),
+            warnings
+        );
+        return { ...sanitized, warnings };
     } finally {
         clearTimeout(timeout);
     }
-
-    throw new TestImportError(
-        "The AI could not produce a valid test. Please try again.",
-        422
-    );
 };
 
 module.exports = {

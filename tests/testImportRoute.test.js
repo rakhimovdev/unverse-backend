@@ -50,7 +50,7 @@ const startTestServer = async (t, logs = []) => {
                     adapter: async () => ({
                         content: JSON.stringify({
                             name: null,
-                            passages: []
+                            passages: [{ readingHtml: "", groups: [] }]
                         }),
                         usage: {
                             prompt_tokens: 12,
@@ -106,7 +106,8 @@ test("admin and teacher can import files and usage is logged without file conten
     assert.equal(teacherResponse.status, 200);
     assert.deepEqual(await adminResponse.json(), {
         name: null,
-        passages: []
+        passages: [{ readingHtml: "", groups: [] }],
+        warnings: ["Passage 1 has no question groups."]
     });
     assert.deepEqual(
         logs.map(({ entry }) => ({

@@ -121,6 +121,30 @@ test("Reading single choice requires an exact option and preserves punctuation",
     assert.equal(result.wrongAnswers.length, 2);
 });
 
+test("Reading scores mcq letters case-insensitively alongside mixed token types", () => {
+    const result = scoreObjectiveTest({
+        test: readingTest(
+            "[[mcq:one|two|three]] [[mcq:first|second]] [[tfng]] [[input]] [[checkbox:2:A|B|C|D]] [[matching-headings:i|ii]]",
+            [
+                { value: "C" },
+                { value: "A" },
+                { value: "True" },
+                { value: "correct response" },
+                { value: ["B", "D"] },
+                { value: "ii" }
+            ]
+        ),
+        answers: [["c", "B", "TRUE", "CORRECT RESPONSE", "D, B", "II"]],
+        moduleType: "Reading"
+    });
+
+    assert.equal(result.totalCorrect, 6);
+    assert.equal(result.totalQuestions, 7);
+    assert.equal(result.correctAnswers.length, 5);
+    assert.equal(result.wrongAnswers.length, 1);
+    assert.equal(result.wrongAnswers[0].questionNumber, 2);
+});
+
 test("Reading multi-select awards configured partial credit", () => {
     const result = scoreObjectiveTest({
         test: readingTest("[[multi:2:A|B|C]]", [{ answer: ["A", "C"] }]),

@@ -61,7 +61,7 @@ const parseToken = (rawToken, moduleType) => {
     if (["matchingheadings", "matching", "match", "headings", "heading"].includes(type)) {
         return { kind: "matching", label: type };
     }
-    if (["radio", "redio", "mc", "multiplechoice", "select"].includes(type)) {
+    if (["radio", "redio", "mc", "mcq", "multiplechoice", "select"].includes(type)) {
         return { kind: "single", label: type };
     }
 
