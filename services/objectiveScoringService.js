@@ -10,6 +10,7 @@ const INPUT_TYPES = new Set([
     "input",
     "short",
     "shortanswer",
+    "note",
     "sentence",
     "sentencecompletion",
     "table",
@@ -45,12 +46,53 @@ const splitDelimitedAnswers = (value, allowSpacedSlash = true) => {
     return text.split(separator).map((item) => item.trim()).filter(Boolean);
 };
 
-const parseToken = (rawToken, moduleType) => {
+const parseWordLimit = (rawOptions, precedingText) => {
+    const optionMatch = String(rawOptions || "").match(/(?:^|:)words=(\d+)\b/i);
+    if (optionMatch) return Number(optionMatch[1]);
+    const context = String(precedingText || "")
+        .replace(/<[^>]*>/g, " ")
+        .replace(/&nbsp;/gi, " ");
+    if (/\bone\s+word\s+and\/or\s+(?:a\s+)?number\b/i.test(context)) {
+        return 1;
+    }
+    const match = context.match(
+        /(?:NO MORE THAN|UP TO|A MAXIMUM OF)\s+(ONE|TWO|THREE|FOUR|FIVE|SIX|SEVEN|EIGHT|NINE|TEN|\d+)\s+WORDS?\b/i
+    );
+    if (!match) return null;
+    const words = {
+        ONE: 1,
+        TWO: 2,
+        THREE: 3,
+        FOUR: 4,
+        FIVE: 5,
+        SIX: 6,
+        SEVEN: 7,
+        EIGHT: 8,
+        NINE: 9,
+        TEN: 10
+    };
+    return words[match[1].toUpperCase()] || Number(match[1]) || null;
+};
+
+const parseToken = (rawToken, moduleType, precedingText = "") => {
     const [rawType, rawOptions = ""] = rawToken.split(/:(.*)/s);
     const type = normalizeType(rawType);
+    const wordLimit = parseWordLimit(rawOptions, precedingText);
+    const wordLimitAndNumber =
+        /and[-_ ]?number/i.test(rawOptions) ||
+        /\bone\s+word\s+and\/or\s+(?:a\s+)?number\b/i.test(
+            String(precedingText || "").replace(/<[^>]*>/g, " ")
+        );
 
-    if (INPUT_TYPES.has(type) || ["textarea", "long", "longanswer", "paragraph"].includes(type)) {
-        return { kind: "fill", label: type };
+    if (type === "matchingexample") {
+        return { kind: "example", label: type, countQuestion: false };
+    }
+
+    if (type === "diagramlabel" && rawOptions.split(":")[0].includes("|")) {
+        return { kind: "single", label: type };
+    }
+    if (type === "summarywithlist") {
+        return { kind: "single", label: type };
     }
     if (["yn", "ynng", "yesno", "yesnonotgiven"].includes(type)) {
         return { kind: "yesno", label: type };
@@ -58,11 +100,17 @@ const parseToken = (rawToken, moduleType) => {
     if (["tfng", "truefalse", "truefalsenotgiven"].includes(type)) {
         return { kind: "truefalse", label: type };
     }
-    if (["matchingheadings", "matching", "match", "headings", "heading"].includes(type)) {
+    if (
+        type.startsWith("matching") ||
+        ["matching", "match", "headings", "heading"].includes(type)
+    ) {
         return { kind: "matching", label: type };
     }
     if (["radio", "redio", "mc", "mcq", "multiplechoice", "select"].includes(type)) {
         return { kind: "single", label: type };
+    }
+    if (INPUT_TYPES.has(type) || ["textarea", "long", "longanswer", "paragraph"].includes(type)) {
+        return { kind: "fill", label: type, wordLimit, wordLimitAndNumber };
     }
 
     const listeningMultiTypes = ["multi", "multi2", "choose2", "twoselect", "checkbox"];
@@ -98,8 +146,8 @@ const getGroupQuestions = (group) => group?.questions || [];
 const getQuestionDefs = (group, moduleType) => {
     const text = String(group?.testText || "");
     const tokens = Array.from(text.matchAll(TOKEN_PATTERN), (match) =>
-        parseToken(match[1], moduleType)
-    );
+        parseToken(match[1], moduleType, text.slice(0, match.index).slice(-600))
+    ).filter((token) => token.countQuestion !== false);
     if (tokens.length) return tokens;
 
     return getGroupQuestions(group).map((question) => ({
@@ -201,6 +249,7 @@ const scoreObjectiveTest = ({ test, answers, moduleType }) => {
     let totalCorrect = 0;
     let totalQuestions = 0;
     let hasAnswerKey = false;
+    const warnings = [];
     const correctAnswers = [];
     const wrongAnswers = [];
     const groupScores = groups.map((group, groupIndex) => {
@@ -220,11 +269,9 @@ const scoreObjectiveTest = ({ test, answers, moduleType }) => {
             const key = getAnswerKey(question);
             const userAnswer = submittedGroup[index];
             const weight =
-                moduleType === "Reading" && definition.kind === "multi"
+                definition.kind === "multi"
                     ? Math.max(1, Number(definition.weight) || 2)
-                    : moduleType === "Listening" && definition.kind === "multi"
-                        ? 2
-                        : 1;
+                    : 1;
             const hasKey =
                 key !== undefined &&
                 key !== null &&
@@ -238,6 +285,21 @@ const scoreObjectiveTest = ({ test, answers, moduleType }) => {
                 earned = scoreMulti(userAnswer, key, moduleType, weight);
             } else if (definition.kind !== "invalid" && hasKey && isCorrectSingle(userAnswer, key)) {
                 earned = 1;
+            }
+            if (definition.wordLimit && String(userAnswer || "").trim()) {
+                const submittedWords = String(userAnswer).trim().split(/\s+/);
+                const hasAllowedExtraNumber =
+                    definition.wordLimitAndNumber &&
+                    submittedWords.length === definition.wordLimit + 1 &&
+                    submittedWords.some((word) => /\d/.test(word));
+                if (
+                    submittedWords.length > definition.wordLimit &&
+                    !hasAllowedExtraNumber
+                ) {
+                    warnings.push(
+                        `Question ${questionNumber} exceeds the ${definition.wordLimit}-word limit.`
+                    );
+                }
             }
 
             const label = moduleType === "Reading" ? "Passage" : "Section";
@@ -289,7 +351,8 @@ const scoreObjectiveTest = ({ test, answers, moduleType }) => {
         generalBand,
         hasAnswerKey,
         correctAnswers,
-        wrongAnswers
+        wrongAnswers,
+        warnings
     };
 };
 

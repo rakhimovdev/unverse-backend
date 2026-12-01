@@ -76,6 +76,20 @@ const createTestImportRouter = ({
                     }
                 });
                 logImport("completed");
+                const debugEnabled =
+                    String(process.env.AI_IMPORT_DEBUG || "").toLowerCase() ===
+                    "true";
+                if (debugEnabled && result?.diagnostics) {
+                    logger.info(
+                        "AI test import diagnostics",
+                        result.diagnostics
+                    );
+                }
+                if (!debugEnabled && result?.diagnostics) {
+                    const publicResult = { ...result };
+                    delete publicResult.diagnostics;
+                    return res.json(publicResult);
+                }
                 return res.json(result);
             } catch (error) {
                 if (requestStarted) logImport("failed");
@@ -87,6 +101,19 @@ const createTestImportRouter = ({
                     error instanceof TestImportError
                         ? error.message
                         : "The AI test import failed. Please try again.";
+                const debugEnabled =
+                    String(process.env.AI_IMPORT_DEBUG || "").toLowerCase() ===
+                    "true";
+                if (debugEnabled && error?.diagnostics) {
+                    logger.info(
+                        "AI test import diagnostics",
+                        error.diagnostics
+                    );
+                    return res.status(statusCode).json({
+                        message,
+                        diagnostics: error.diagnostics
+                    });
+                }
                 return res.status(statusCode).json({ message });
             }
         }

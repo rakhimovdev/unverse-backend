@@ -1,0 +1,24 @@
+{
+  "module": "reading",
+  "sections": 3,
+  "blocks": [
+    {
+      "section": 1,
+      "range": { "from": 1, "to": 1 },
+      "kind": "mcq",
+      "answers": { "1": "B" }
+    },
+    {
+      "section": 2,
+      "range": { "from": 14, "to": 14 },
+      "kind": "tfng",
+      "answers": { "14": "Not Given" }
+    },
+    {
+      "section": 3,
+      "range": { "from": 27, "to": 27 },
+      "kind": "short_answer",
+      "answers": { "27": "near the river" }
+    }
+  ]
+}

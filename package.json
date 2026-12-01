@@ -5,6 +5,7 @@
   "scripts": {
     "test": "node --test tests/**/*.test.js",
     "test:writing": "node --test tests/writingAssessmentService.test.js",
+    "import:eval": "node scripts/evalImport.js",
     "start": "node index.js",
     "server": "nodemon index.js"
   },

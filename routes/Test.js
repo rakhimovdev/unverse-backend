@@ -1,10 +1,13 @@
 const router = require("express").Router();
+const fs = require("fs");
 const Test = require("../models/Test");
-const sanitizeHtml = require("sanitize-html");
+const cloudinary = require("../config/cloudinary");
+const { upload } = require("../middleware/upload");
 const auth = require("../middleware/auth");
 const requireRoles = require("../middleware/requireRoles");
 const { getOptionalAuthPayload } = require("../utils/jwt");
 const { sanitizeTestHtml } = require("../utils/sanitizeTestHtml");
+const { validateFullReadingTest } = require("../utils/readingTestValidation");
 
 const isValidMode = m => ["full", "part"].includes(m);
 
@@ -25,66 +28,160 @@ const canAccessAudience = (role, audience) => {
     return normalized !== "mooc";
 };
 
+const PASSAGE_IMAGE_FIELDS = Array.from({ length: 3 }, (_, index) => ({
+    name: `imagePassage${index}`,
+    maxCount: 1
+}));
+
+const canUseCloudinary = () =>
+    Boolean(
+        process.env.CLOUDINARY_CLOUD_NAME &&
+        process.env.CLOUDINARY_API_KEY &&
+        process.env.CLOUDINARY_API_SECRET
+    );
+
+const uploadImageToCloudinary = async (file) => {
+    if (!file?.path || !canUseCloudinary()) return null;
+    const result = await cloudinary.uploader.upload(file.path, {
+        folder: process.env.CLOUDINARY_IMAGE_FOLDER || "ielts/reading/images"
+    });
+    await fs.promises.unlink(file.path).catch((error) => {
+        console.warn("Reading image temp file delete failed:", error.message);
+    });
+    return { url: result.secure_url, publicId: result.public_id };
+};
+
+const resolveBaseUrl = (req) => {
+    if (process.env.BASE_URL) return process.env.BASE_URL.replace(/\/+$/, "");
+    const host = req.get("host");
+    if (!host) return "";
+    const forwardedProto = req.headers["x-forwarded-proto"];
+    const proto = (forwardedProto || req.protocol || "http").split(",")[0].trim();
+    return `${proto}://${host}`;
+};
+
+const withPassageImageUrls = (test, req) => {
+    const data = typeof test?.toObject === "function" ? test.toObject() : test;
+    const baseUrl = resolveBaseUrl(req);
+    return {
+        ...data,
+        passages: (data.passages || []).map((passage) => ({
+            ...passage,
+            imageUrl:
+                passage.imageUrl ||
+                (passage.imagePath ? `${baseUrl}${passage.imagePath}` : null)
+        }))
+    };
+};
+
 /* =====================
    POST /test/upload
 ===================== */
-router.post("/upload", auth, requireRoles("teacher", "admin"), async (req, res) => {
-    try {
-        const { name, mode, passages, audience } = req.body;
-        const normalizedAudience = normalizeAudience(audience);
-
-        if (!name || !Array.isArray(passages) || passages.length !== 3) {
-            return res.status(400).json({
-                error: "Test nomi va aynan 3 ta passage majburiy"
-            });
-        }
-
-        const formattedPassages = passages.map((p, i) => {
-            const cleanHTML = sanitizeHtml(p.readingText || "", {
-                allowedTags: ["span", "div", "br", "p", "b", "strong"],
-                allowedAttributes: {
-                    span: ["class"],
-                    div: ["class"]
-                },
-                allowedClasses: {
-                    span: ["highlight-bold", "highlight-large"]
+router.post(
+    "/upload",
+    auth,
+    requireRoles("teacher", "admin"),
+    upload.fields(PASSAGE_IMAGE_FIELDS),
+    async (req, res) => {
+        try {
+            const { name, mode, audience } = req.body;
+            let passages = req.body.passages;
+            if (typeof passages === "string") {
+                try {
+                    passages = JSON.parse(passages);
+                } catch (_error) {
+                    return res.status(400).json({
+                        error: "Passage ma'lumotlari noto'g'ri."
+                    });
                 }
+            }
+            const normalizedAudience = normalizeAudience(audience);
+            const normalizedMode = isValidMode(mode) ? mode : "full";
+
+            if (!name || !Array.isArray(passages) || passages.length !== 3) {
+                return res.status(400).json({
+                    error: "Test nomi va aynan 3 ta passage majburiy"
+                });
+            }
+            if (normalizedMode === "full") {
+                const validationError = validateFullReadingTest({
+                    name,
+                    passages: passages.map((passage) => ({
+                        ...passage,
+                        readingText: sanitizeTestHtml(passage?.readingText || ""),
+                        testText: sanitizeTestHtml(passage?.testText || "")
+                    }))
+                });
+                if (validationError) {
+                    return res.status(422).json({ error: validationError });
+                }
+            }
+            const hasUnsupportedDiagram = passages.some((_, index) => {
+                const file = req.files?.[`imagePassage${index}`]?.[0];
+                return file && !["image/png", "image/jpeg", "image/webp"].includes(file.mimetype);
+            });
+            if (hasUnsupportedDiagram) {
+                return res.status(400).json({
+                    error: "Passage diagrammasi PNG, JPEG yoki WebP bo'lishi kerak."
+                });
+            }
+
+            const formattedPassages = await Promise.all(
+                passages.map(async (p, i) => {
+                    const imageFile = req.files?.[`imagePassage${i}`]?.[0];
+                    const imageUpload = imageFile
+                        ? await uploadImageToCloudinary(imageFile)
+                        : null;
+                    const cleanHTML = sanitizeTestHtml(p.readingText || "");
+
+                    return {
+                        passageNumber: i + 1,
+                        sourcePages: Array.isArray(p.sourcePages)
+                            ? p.sourcePages.filter(Number.isInteger)
+                            : [],
+                        readingText:
+                            mode === "part" && i !== 0 ? "" : cleanHTML,
+                        imagePath:
+                            imageUpload || !imageFile
+                                ? null
+                                : `/uploads/${imageFile.filename}`,
+                        imageUrl: imageUpload?.url || null,
+                        imagePublicId: imageUpload?.publicId || null,
+                        testText: sanitizeTestHtml(p.testText || ""),
+                        questions: Array.isArray(p.questions)
+                            ? p.questions.map((q) => ({
+                                question: q.question || "",
+                                value:
+                                    q.value == null ? "" : String(q.value).trim(),
+                                answer: Array.isArray(q.answer) ? q.answer : [],
+                                acceptedAnswers: Array.isArray(q.acceptedAnswers)
+                                    ? q.acceptedAnswers
+                                    : [],
+                                options: Array.isArray(q.options) ? q.options : [],
+                                type: q.type || "text"
+                            }))
+                            : []
+                    };
+                })
+            );
+
+            const test = new Test({
+                name: name.trim(),
+                mode: normalizedMode,
+                passages: formattedPassages,
+                audience: normalizedAudience
             });
 
-            return {
-                passageNumber: i + 1,
-                readingText:
-                    mode === "part" && i !== 0 ? "" : cleanHTML,
-                testText: sanitizeTestHtml(p.testText || ""),
-                questions: Array.isArray(p.questions)
-                    ? p.questions.map((q) => ({
-                        question: q.question || "",
-                        value: q.value == null ? "" : String(q.value).trim(),
-                        answer: Array.isArray(q.answer) ? q.answer : [],
-                        acceptedAnswers: Array.isArray(q.acceptedAnswers)
-                            ? q.acceptedAnswers
-                            : [],
-                        options: Array.isArray(q.options) ? q.options : [],
-                        type: q.type || "text"
-                    }))
-                    : []
-            };
-        });
-
-        const test = new Test({
-            name: name.trim(),
-            mode: isValidMode(mode) ? mode : "full",
-            passages: formattedPassages,
-            audience: normalizedAudience
-        });
-
-        await test.save();
-        return res.status(201).json(test);
-    } catch (err) {
-        console.error("UPLOAD TEST ERROR:", err);
-        return res.status(500).json({ error: err.message });
+            await test.save();
+            return res.status(201).json(withPassageImageUrls(test, req));
+        } catch (err) {
+            console.error("UPLOAD TEST ERROR:", err);
+            return res
+                .status(err.name === "ValidationError" ? 422 : 500)
+                .json({ error: err.message });
+        }
     }
-});
+);
 
 /* =====================
    GET /test/last
@@ -100,7 +197,7 @@ router.get("/last", async (req, res) => {
         if (!test) {
             return res.status(404).json({ message: "Test topilmadi" });
         }
-        return res.json(test);
+        return res.json(withPassageImageUrls(test, req));
     } catch (err) {
         console.error("GET /test/last error:", err);
         return res.status(500).json({ error: err.message });
@@ -154,7 +251,7 @@ router.get("/:id", async (req, res) => {
         if (!canAccessAudience(role, test.audience)) {
             return res.status(403).json({ message: "Ruxsat yo'q" });
         }
-        return res.json(test);
+        return res.json(withPassageImageUrls(test, req));
     } catch (err) {
         console.error("GET /test/:id error:", err);
         return res.status(500).json({ error: err.message });

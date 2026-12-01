@@ -137,12 +137,73 @@ test("Reading scores mcq letters case-insensitively alongside mixed token types"
         answers: [["c", "B", "TRUE", "CORRECT RESPONSE", "D, B", "II"]],
         moduleType: "Reading"
     });
-
     assert.equal(result.totalCorrect, 6);
     assert.equal(result.totalQuestions, 7);
     assert.equal(result.correctAnswers.length, 5);
     assert.equal(result.wrongAnswers.length, 1);
     assert.equal(result.wrongAnswers[0].questionNumber, 2);
+});
+
+test("Reading scores the supported matching, list-choice, and completion token types", () => {
+    const tokenText = [
+        "[[matching-information:A|B:reusable:group=info]]",
+        "[[matching-headings:i|ii:once:group=headings]]",
+        "[[matching-features:A|B:reusable:group=features]]",
+        "[[matching-sentence-endings:A|B:once:group=endings]]",
+        "[[summary-with-list:A|B]]",
+        "[[diagram-label:A|B|C]]",
+        "[[note:words=2]]",
+        "[[table:words=2]]",
+        "[[flow-chart:words=2]]",
+        "[[sentence:words=2]]",
+        "[[summary:words=2]]",
+        "[[input]]"
+    ].join(" ");
+    const answers = [
+        "B",
+        "ii",
+        "A",
+        "B",
+        "A",
+        "C",
+        "rapid change",
+        "blue water",
+        "main road",
+        "first stage",
+        "early period",
+        "correct answer"
+    ];
+    const result = scoreObjectiveTest({
+        test: readingTest(
+            tokenText,
+            answers.map((value) => ({ value }))
+        ),
+        answers: [answers.map((answer) => answer.toUpperCase())],
+        moduleType: "Reading"
+    });
+
+    assert.equal(result.totalCorrect, answers.length);
+    assert.equal(result.totalQuestions, answers.length);
+    assert.deepEqual(result.warnings, []);
+});
+
+test("word-limit scoring warnings do not affect earned points", () => {
+    const result = scoreObjectiveTest({
+        test: readingTest("[[note:words=1]]", [{ value: "extra words" }]),
+        answers: [["EXTRA WORDS"]],
+        moduleType: "Reading"
+    });
+
+    assert.equal(result.totalCorrect, 1);
+    assert.equal(result.warnings.length, 1);
+    assert.match(result.warnings[0], /exceeds the 1-word limit/i);
+
+    const wordAndNumber = scoreObjectiveTest({
+        test: readingTest("[[note:words=1:and-number]]", [{ value: "route 12" }]),
+        answers: [["route 12"]],
+        moduleType: "Reading"
+    });
+    assert.deepEqual(wordAndNumber.warnings, []);
 });
 
 test("Reading multi-select awards configured partial credit", () => {

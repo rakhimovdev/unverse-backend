@@ -13,19 +13,9 @@ const createAnthropicAdapter = ({
     systemPrompt = SYSTEM_PROMPT,
     responseSchema = TEST_JSON_SCHEMA,
     maxOutputTokens = getMaxOutputTokens()
-}) => async ({ text, fileBuffer, mimeType, signal }) => {
-    const content = [];
-    if (text) {
-        content.push({
-            type: "text",
-            text: `Extract the IELTS Reading/Listening test from this text:\n\n${text}`
-        });
-    } else {
-        content.push({
-            type: "text",
-            text: "Extract the IELTS Reading/Listening test from the attached image."
-        });
-    }
+}) => async ({ text, fileBuffer, mimeType, signal, fewShot }) => {
+    const promptText = text || "Extract IELTS test questions from the attached file.";
+    const content = [{ type: "text", text: promptText }];
 
     if (fileBuffer) {
         content.push({
@@ -38,12 +28,25 @@ const createAnthropicAdapter = ({
         });
     }
 
+    const messages = [
+        ...(Array.isArray(fewShot)
+            ? fewShot.flatMap(({ input, output }) => [
+                { role: "user", content: input },
+                { role: "assistant", content: JSON.stringify(output) }
+            ])
+            : []),
+        {
+            role: "user",
+            content: fileBuffer ? content : promptText
+        }
+    ];
     const response = await client.messages.create(
         {
             model,
             max_tokens: maxOutputTokens,
+            temperature: 0,
             system: getSystemPrompt(systemPrompt, responseSchema),
-            messages: [{ role: "user", content }]
+            messages
         },
         { signal }
     );
@@ -53,17 +56,20 @@ const createAnthropicAdapter = ({
         .map((block) => block.text)
         .join("\n");
     if (response.stop_reason === "max_tokens") {
-        throw new TestImportError(
+        const error = new TestImportError(
             "Natija juda uzun bo'ldi va uzilib qoldi. Faylni passage bo'yicha bo'lib yuklang.",
             422
         );
+        error.finishReason = response.stop_reason;
+        throw error;
     }
     if (!result) {
         throw new Error("Anthropic returned no test content.");
     }
     return {
         content: result,
-        usage: response.usage || null
+        usage: response.usage || null,
+        finishReason: response.stop_reason || null
     };
 };
 

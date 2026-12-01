@@ -135,7 +135,8 @@ router.post("/add", auth, async (req, res) => {
         res.json({
             message: wasExisting ? "Score yangilandi ✅" : "Score saqlandi ✅",
             score: existing,
-            result
+            result,
+            warnings: graded.warnings
         });
     } catch (err) {
         console.error(err);

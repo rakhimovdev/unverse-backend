@@ -38,8 +38,12 @@ const QuestionSchema = new mongoose.Schema({
 
 const PassageSchema = new mongoose.Schema({
     passageNumber: { type: Number, required: true }, // 1,2,3
+    sourcePages: { type: [Number], default: [] },
     readingText: { type: String, default: "" },
     testText: { type: String, default: "" },
+    imagePath: { type: String, default: null },
+    imageUrl: { type: String, default: null },
+    imagePublicId: { type: String, default: null },
     questions: { type: [QuestionSchema], default: [] },
 });
 
