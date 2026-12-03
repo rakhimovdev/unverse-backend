@@ -3,6 +3,11 @@ const mongoose = require("mongoose");
 const WritingSchema = new mongoose.Schema(
     {
         task1Topic: String,
+        task1Type: {
+            type: String,
+            enum: ["academic", "general"],
+            default: "academic"
+        },
         task1Image: String,
         task1Text: String,
         task2Topic: String,

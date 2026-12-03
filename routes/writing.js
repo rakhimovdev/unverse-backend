@@ -56,11 +56,12 @@ router.post(
       const task1Text = (req.body.task1Text || "").trim();
       const task2Topic = task1Topic;
       const task2Text = (req.body.task2Text || "").trim();
+      const task1Type = req.body.task1Type === "general" ? "general" : "academic";
 
       if (!task1Topic) {
         return res.status(400).json({ message: "Task 1 topic yozilmagan!" });
       }
-      if (!req.file) {
+      if (!req.file && task1Type === "academic") {
         return res.status(400).json({ message: "Task 1 rasmi kelmadi!" });
       }
       if (!task1Text) {
@@ -72,6 +73,7 @@ router.post(
 
       const newWriting = new Writing({
         task1Topic,
+        task1Type,
         task1Image: imageData,
         task1Text,
         task2Topic,

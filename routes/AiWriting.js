@@ -1,5 +1,5 @@
 const express = require("express");
-const OpenAI = require("openai");
+const { client, model: OPENAI_MODEL } = require("../services/writingAiProvider");
 
 const auth = require("../middleware/auth");
 const User = require("../models/User");
@@ -21,12 +21,12 @@ const {
 const { findStudentHomeworkAssignment } = require("../utils/homeworkAttempt");
 
 const router = express.Router();
-
-const OPENAI_API_KEY = process.env.OPENAI_API_KEY || "";
-const OPENAI_MODEL =
-    process.env.AI_WRITING_MODEL || process.env.OPENAI_MODEL || "gpt-4.1";
-
-const client = OPENAI_API_KEY ? new OpenAI({ apiKey: OPENAI_API_KEY }) : null;
+router.use(auth, (req, res, next) => {
+    if (req.user?.role === "mock_user") {
+        return res.status(403).json({ message: "Mock exam Writing assessments are only available after the Speaking score is added." });
+    }
+    return next();
+});
 
 const normalizeText = (value, fallback = "") =>
     typeof value === "string" ? value.trim() : fallback;
@@ -119,7 +119,7 @@ const createOverallRecord = async ({
 
 router.post("/writing/grade", auth, async (req, res) => {
     try {
-        if (!OPENAI_API_KEY || !client) {
+        if (!client) {
             return res.status(500).json({
                 message: "OPENAI_API_KEY sozlanmagan"
             });
@@ -211,7 +211,8 @@ router.post("/writing/grade", auth, async (req, res) => {
             essay: cleanEssay,
             taskType: task,
             question,
-            language
+            language,
+            task1Type: writingDoc?.task1Type || "academic"
         });
 
         logWritingDebug("route-final-assessment", {

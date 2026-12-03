@@ -358,7 +358,7 @@ const logWritingDebug = (stage, payload) => {
     console.log(`[writing-ai:${stage}] ${safeSerializeForLog(payload)}`);
 };
 
-const buildPrompt = ({ essay, taskType, question, language }) => {
+const buildPrompt = ({ essay, taskType, question, language, task1Type = "academic" }) => {
     const config = getTaskConfig(taskType);
     const lang = String(language || "en").trim().toLowerCase();
     const feedbackLanguage = lang === "uz" ? "Uzbek" : "English";
@@ -384,6 +384,8 @@ Score ONLY these four criteria:
 
 Very important scoring rules:
 - Use only evidence from the essay and the task question.
+- Treat a response that does not address the actual task question as off-topic and penalise the primary criterion substantially.
+- For an under-length response (Task 1: fewer than 150 words; Task 2: fewer than 250 words), penalise ${config.primaryCriterionLabel}; do not ignore the word-count shortfall.
 - Never guess scores.
 - Never default to Band 6 or Band 6.5.
 - Do not avoid giving Band 8 if the essay clearly deserves it.
@@ -394,6 +396,11 @@ Very important scoring rules:
 - If there is no evidence, do not deduct.
 - If the essay is under the minimum word count, reflect that mainly in ${config.primaryCriterionLabel}.
 - The essay is ${config.publicTaskType}. Minimum word count is ${minWords}. The essay contains ${essayWordCount} words.
+${taskType === "task1"
+        ? task1Type === "general"
+            ? "- This is General Training Task 1: assess whether the response fulfils the letter purpose, covers all bullet points, uses an appropriate register, and addresses the recipient."
+            : "- This is Academic Task 1: assess whether the response accurately summarises and compares the visual data, identifies key features, and avoids unsupported opinions."
+        : ""}
 
 Before producing the final scores, perform an internal verification:
 Step 1: Assign preliminary band scores.
@@ -473,13 +480,15 @@ const buildJsonRepairPrompt = ({
     taskType,
     question,
     language,
+    task1Type,
     previousResponse
 }) => {
     const basePrompt = buildPrompt({
         essay,
         taskType,
         question,
-        language
+        language,
+        task1Type
     });
 
     return `
@@ -666,6 +675,7 @@ const requestWritingAssessment = async ({
     taskType,
     question,
     language,
+    task1Type,
     retry = false,
     previousResponse = ""
 }) => {
@@ -675,13 +685,15 @@ const requestWritingAssessment = async ({
               taskType,
               question,
               language,
+              task1Type,
               previousResponse
           })
         : buildPrompt({
               essay,
               taskType,
               question,
-              language
+              language,
+              task1Type
           });
 
     logWritingDebug("prompt", {
@@ -733,7 +745,8 @@ const gradeWritingEssay = async ({
     essay,
     taskType,
     question,
-    language
+    language,
+    task1Type = "academic"
 }) => {
     let previousResponse = "";
     let lastError = null;
@@ -748,6 +761,7 @@ const gradeWritingEssay = async ({
             taskType,
             question,
             language,
+            task1Type,
             retry,
             previousResponse
         });
