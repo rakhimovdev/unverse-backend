@@ -162,6 +162,9 @@ router.post("/add", auth, async (req, res) => {
 // Student o‘z natijalari
 router.get("/my", auth, async (req, res) => {
     try {
+        if (req.user.role === "mock_user") {
+            return res.status(403).json({ message: "Mock exam results are not available through this endpoint." });
+        }
         const scores = await ScoreL.find({ student: req.user.id });
         res.json(scores);
     } catch (err) {

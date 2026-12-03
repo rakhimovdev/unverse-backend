@@ -1,5 +1,51 @@
 # Backend
 
+## Guided mock IELTS exams
+
+Mock accounts use the existing `mock_user` role. On first session load, the
+backend creates one unique `MockExam` record and pins the newest non-MOOC
+Listening, Reading, and Writing tests. Section durations are 30 minutes for
+Listening, 60 minutes for Reading, and 60 minutes for Writing. Section start
+times, expiry, drafts, submissions, scores, AI status, and Speaking band are
+stored in MongoDB; expired sections are submitted by the backend monitor.
+
+Writing assessment reuses the existing OpenAI Writing configuration:
+`OPENAI_API_KEY` and `AI_WRITING_MODEL` (falling back to `OPENAI_MODEL`). No AI
+credentials belong in the frontend. The Writing test's `task1Type` is
+`academic` or `general` and defaults to `academic`.
+
+Mock-user endpoints require the `mock_user` role:
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/mock-exam/session` | Resume the current stage without returning scores. |
+| `POST` | `/mock-exam/audio-check/confirm` | Confirm the audio check and unlock Listening. |
+| `POST` | `/mock-exam/section/:section/start` | Start or resume the active section (`listening`, `reading`, `writing`). |
+| `GET` | `/mock-exam/section/:section` | Retrieve the active test, saved answers, and remaining time. Answer keys are removed. |
+| `PUT` | `/mock-exam/section/:section/progress` | Save objective answers, or Writing text (`task1Essay`, `task2Essay`). |
+| `POST` | `/mock-exam/section/listening/submit` | Save and auto-score Listening; unlock Reading. |
+| `POST` | `/mock-exam/section/reading/submit` | Save and auto-score Reading; unlock Writing. |
+| `POST` | `/mock-exam/section/writing/submit` | Save both essays, finish the exam, and queue background AI grading. |
+| `GET` | `/mock-exam/results` | Return IELTS bands only after both Speaking and AI Writing are ready; otherwise `403` pending. |
+
+Admin-only endpoints are mounted under `/admin/mock-users`:
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `POST` | `/admin/mock-users` | Create a mock account (`fullname`, `email`, `password`, optional `username`). |
+| `GET` | `/admin/mock-users?page=1&limit=10&search=` | Paginated mock-user status list. |
+| `GET` | `/admin/mock-users/:examId` | View raw objective scores, writing text and AI assessment, and Speaking status. |
+| `POST` | `/admin/mock-users/:examId/speaking` | Set a validated Speaking band (`{ "band": 7.5 }`). |
+| `POST` | `/admin/mock-users/:examId/retry-ai` | Retry failed Writing grading in the background. |
+
+The public `MockExam` record is migration-safe and separate from regular
+attempt/result documents. A unique user index ensures one mock exam per
+account. `utils/ieltsBands.js` is the authoritative Reading/Listening table and
+half-band rounding utility. The raw-score cutoffs use published average
+conversions; [IELTS notes](https://ielts.org/take-a-test/your-results/ielts-scoring-in-detail)
+that exact cutoffs can vary slightly by test version.
+`npm test` includes the mock band/validation cases.
+
 ## Switching AI provider
 
 The admin test-file importer uses `AI_PROVIDER` and `AI_MODEL` to select an AI

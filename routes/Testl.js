@@ -8,6 +8,7 @@ const requireRoles = require("../middleware/requireRoles");
 const Listening = require("../models/Testl");
 const { getOptionalAuthPayload } = require("../utils/jwt");
 const { sanitizeTestHtml } = require("../utils/sanitizeTestHtml");
+const { sanitizeTest } = require("../services/mockExamService");
 const router = express.Router();
 
 const getRoleFromReq = (req) => getOptionalAuthPayload(req)?.role || null;
@@ -239,7 +240,8 @@ router.get("/info/:id", async (req, res) => {
         const mainImageUrl =
             listening.imageUrl || (listening.imagePath ? `${baseUrl}${listening.imagePath}` : null);
 
-        const parts = (listening.parts || []).map((part) => ({
+        const safeListening = role === "mock_user" ? sanitizeTest(listening) : listening.toObject();
+        const parts = (safeListening.parts || []).map((part) => ({
             partNumber: part.partNumber,
             transcript: part.transcript,
             testText: part.testText,
@@ -254,10 +256,10 @@ router.get("/info/:id", async (req, res) => {
 
         res.json({
             _id: listening._id,
-            title: listening.title,
-            transcript: listening.transcript,
-            testText: listening.testText,
-            questions: listening.questions,
+            title: safeListening.title,
+            transcript: safeListening.transcript,
+            testText: safeListening.testText,
+            questions: safeListening.questions,
             parts,
             audioUrl: mainAudioUrl,
             imageUrl: mainImageUrl,

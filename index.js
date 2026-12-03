@@ -20,6 +20,8 @@ const WritingAi = require("./routes/WritingAi");
 const AuthRouter = require("./routes/Auth");
 const Results = require("./routes/Results");
 const Teacher = require("./routes/Teacher");
+const MockExam = require("./routes/mockExam");
+const { startExpiryMonitor } = require("./services/mockExamService");
 const PORT = process.env.PORT || 5000;
 
 const configuredOrigins = String(process.env.FRONTEND_URLS || "")
@@ -147,6 +149,8 @@ const startServer = async () => {
         console.error("❌ User migratsiya xatosi:", error?.message || "unknown error");
     }
 
+    startExpiryMonitor();
+
     app.listen(PORT, () => {
         console.log(`🚀 Server ${PORT} portda ishlamoqda`);
     });
@@ -172,4 +176,5 @@ app.use("/ai", AiWriting);
 app.use("/api/writing", WritingAi);
 app.use("/results", Results);
 app.use("/teacher", Teacher);
+app.use("/mock-exam", MockExam);
 app.use('/api/click', clickRoutes)

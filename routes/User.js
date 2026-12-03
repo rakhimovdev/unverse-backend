@@ -212,6 +212,9 @@ router.post(
 // =====================
 router.get("/tests/last", authMiddleware, async (req, res) => {
     try {
+        if (req.user.role === "mock_user") {
+            return res.status(403).json({ message: "Mock exam tests are only available through the guided exam flow." });
+        }
         const test = await Test.findOne().sort({ createdAt: -1 });
         if (!test) return res.status(404).json({ message: "❌ Test topilmadi" });
         res.json(test);

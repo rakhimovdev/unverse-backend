@@ -8,10 +8,14 @@ const requireRoles = require("../middleware/requireRoles");
 const { getOptionalAuthPayload } = require("../utils/jwt");
 const { sanitizeTestHtml } = require("../utils/sanitizeTestHtml");
 const { validateFullReadingTest } = require("../utils/readingTestValidation");
+const { sanitizeTest } = require("../services/mockExamService");
 
 const isValidMode = m => ["full", "part"].includes(m);
 
 const getRoleFromReq = (req) => getOptionalAuthPayload(req)?.role || null;
+
+const protectMockAnswerKey = (test, role) =>
+    role === "mock_user" ? sanitizeTest(test) : test;
 
 const normalizeAudience = (value) => (value === "mooc" ? "mooc" : "regular");
 
@@ -64,7 +68,7 @@ const withPassageImageUrls = (test, req) => {
     const data = typeof test?.toObject === "function" ? test.toObject() : test;
     const baseUrl = resolveBaseUrl(req);
     return {
-        ...data,
+        ...protectMockAnswerKey(data, getRoleFromReq(req)),
         passages: (data.passages || []).map((passage) => ({
             ...passage,
             imageUrl:
@@ -231,7 +235,7 @@ router.get("/all", async (req, res) => {
         }
 
         const tests = await query.lean();
-        return res.json(tests);
+        return res.json(tests.map((test) => protectMockAnswerKey(test, role)));
     } catch (err) {
         console.error("GET /test/all error:", err);
         return res.status(500).json({ error: err.message });
