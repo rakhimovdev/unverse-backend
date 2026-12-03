@@ -1,8 +1,9 @@
 const express = require("express");
 const fs = require("fs");
+const path = require("path");
 const mongoose = require("mongoose");
 const cloudinary = require("../config/cloudinary");
-const { upload } = require("../middleware/upload");
+const { upload, uploadDir } = require("../middleware/upload");
 const auth = require("../middleware/auth");
 const requireRoles = require("../middleware/requireRoles");
 const Listening = require("../models/Testl");
@@ -49,6 +50,24 @@ const resolveBaseUrl = (req) => {
     const protocol = (protoValue || req.protocol || "http").split(",")[0].trim();
 
     return `${protocol}://${host}`;
+};
+
+const getUploadedAudioPath = (value) => {
+    if (!value) return null;
+
+    try {
+        const pathname = decodeURIComponent(
+            new URL(value, "http://bandup.invalid").pathname
+        );
+        const prefix = "/uploads/";
+        if (!pathname.startsWith(prefix)) return null;
+
+        const filename = pathname.slice(prefix.length);
+        if (!filename || path.basename(filename) !== filename) return null;
+        return path.join(uploadDir, filename);
+    } catch {
+        return null;
+    }
 };
 
 const uploadAudioToCloudinary = async (file) => {
@@ -276,7 +295,6 @@ router.get("/info/:id", async (req, res) => {
 router.get("/audio/:id", async (req, res) => {
     try {
         const { id } = req.params;
-        const baseUrl = resolveBaseUrl(req);
         const partIndex = Number(req.query.part);
         const role = getRoleFromReq(req);
 
@@ -296,23 +314,39 @@ router.get("/audio/:id", async (req, res) => {
             return res.status(403).json({ message: "Ruxsat yo'q" });
         }
 
-        let url = null;
+        let partAudioUrl = null;
+        let partAudioPath = null;
 
         if (!Number.isNaN(partIndex) && listening.parts?.[partIndex]) {
             const part = listening.parts[partIndex];
-            url = part.audioUrl || (part.audioPath ? `${baseUrl}${part.audioPath}` : null);
+            partAudioUrl = part.audioUrl;
+            partAudioPath = part.audioPath;
         }
 
-        if (!url) {
-            url = listening.audioUrl || (listening.audioPath ? `${baseUrl}${listening.audioPath}` : null);
+        const audioUrl = partAudioUrl || listening.audioUrl;
+        const audioPath = partAudioPath || listening.audioPath;
+        const uploadedAudioPath =
+            getUploadedAudioPath(audioPath) || getUploadedAudioPath(audioUrl);
+
+        if (uploadedAudioPath) {
+            return res.sendFile(uploadedAudioPath, (error) => {
+                if (!error || res.headersSent) return;
+                const status = error.statusCode || 500;
+                return res.status(status).json({
+                    message: status === 404 ? "Audio file not found." : "Audio file could not be served."
+                });
+            });
         }
 
-        if (!url) {
+        const fallbackUrl = audioUrl || (
+            audioPath ? `${resolveBaseUrl(req)}${audioPath}` : null
+        );
+
+        if (!fallbackUrl) {
             return res.status(404).json({ message: "Audio topilmadi" });
         }
 
-        res.setHeader("Access-Control-Allow-Origin", "*");
-        return res.redirect(302, url);
+        return res.redirect(302, fallbackUrl);
     } catch (err) {
         console.error("Audio URL error:", err);
         res.status(500).json({ message: "Server xatosi" });
