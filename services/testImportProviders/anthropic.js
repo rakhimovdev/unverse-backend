@@ -57,10 +57,12 @@ const createAnthropicAdapter = ({
         .join("\n");
     if (response.stop_reason === "max_tokens") {
         const error = new TestImportError(
-            "Natija juda uzun bo'ldi va uzilib qoldi. Faylni passage bo'yicha bo'lib yuklang.",
+            "AI output was cut off (too long). Retry with a smaller question block.",
             422
         );
         error.finishReason = response.stop_reason;
+        error.outputChars = result.length;
+        error.outputTokens = response.usage?.output_tokens ?? null;
         throw error;
     }
     if (!result) {

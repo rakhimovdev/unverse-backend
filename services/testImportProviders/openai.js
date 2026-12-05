@@ -88,12 +88,16 @@ const createOpenAiAdapter = ({
     }
 
     const content = response.choices?.[0]?.message?.content;
-    if (response.choices?.[0]?.finish_reason === "length") {
+    const finishReason = response.choices?.[0]?.finish_reason || null;
+    const usage = response.usage || null;
+    if (finishReason === "length") {
         const error = new TestImportError(
-            "Natija juda uzun bo'ldi va uzilib qoldi. Faylni passage bo'yicha bo'lib yuklang.",
+            "AI output was cut off (too long). Retry with a smaller question block.",
             422
         );
-        error.finishReason = response.choices[0].finish_reason;
+        error.finishReason = finishReason;
+        error.outputChars = typeof content === "string" ? content.length : 0;
+        error.outputTokens = usage?.completion_tokens ?? null;
         throw error;
     }
     if (typeof content !== "string") {
@@ -101,8 +105,8 @@ const createOpenAiAdapter = ({
     }
     return {
         content,
-        usage: response.usage || null,
-        finishReason: response.choices?.[0]?.finish_reason || null
+        usage,
+        finishReason
     };
 };
 

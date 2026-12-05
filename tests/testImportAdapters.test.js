@@ -221,7 +221,7 @@ test("OpenAI truncation is returned as a readable 422", async () => {
             error instanceof TestImportError &&
             error.statusCode === 422 &&
             error.finishReason === "length" &&
-            /Natija juda uzun bo'ldi/.test(error.message)
+            /AI output was cut off/.test(error.message)
     );
 });
 
@@ -248,7 +248,7 @@ test("Anthropic truncation is returned as a readable 422", async () => {
             error instanceof TestImportError &&
             error.statusCode === 422 &&
             error.finishReason === "max_tokens" &&
-            /Natija juda uzun bo'ldi/.test(error.message)
+            /AI output was cut off/.test(error.message)
     );
     assert.equal(request.max_tokens, 8000);
     assert.equal(request.temperature, 0);

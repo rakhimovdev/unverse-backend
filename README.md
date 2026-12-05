@@ -46,53 +46,54 @@ conversions; [IELTS notes](https://ielts.org/take-a-test/your-results/ielts-scor
 that exact cutoffs can vary slightly by test version.
 `npm test` includes the mock band/validation cases.
 
-## Switching AI provider
+## AI import for test creation
 
-The admin test-file importer uses `AI_PROVIDER` and `AI_MODEL` to select an AI
-provider. Set `AI_PROVIDER=openai` with `OPENAI_API_KEY`, or set
-`AI_PROVIDER=anthropic` with `ANTHROPIC_API_KEY`. Set `AI_MODEL` to a model
-supported by the selected provider. The API keys must remain in the backend
-environment and must never be exposed to the frontend.
+The creator sends one passage or listening part per AI request; it never sends
+an uploaded document to the AI. `POST /admin/tests/import-block` accepts JSON:
 
-The importer accepts `.docx`, `.pdf`, `.png`, `.jpg`/`.jpeg`, `.html`/`.htm`,
-`.txt`, and `.md` uploads at `POST /admin/tests/import-file`. Text-file MIME
-types must match their extension: HTML uses `text/html`, TXT uses `text/plain`,
-and Markdown uses `text/markdown`. Include the multipart field `module` with
-`reading` or `listening`; if omitted, it defaults to `reading` for existing
-clients. Admins and teachers can use the endpoint; other roles are rejected.
-Requests are rate-limited per user, with a default daily quota of 30 imports per
-user. Set `AI_IMPORT_DAILY_LIMIT_PER_USER=0` to disable the daily quota.
-Uploaded data is processed in memory and is not saved. The route returns a
-preview structure only; admins or teachers save a test through the existing
-test upload endpoint after reviewing it. Listening imports return `parts` with
-sanitized transcript/layout HTML; Reading imports continue to return
-`passages`.
+```json
+{
+  "testType": "reading",
+  "partIndex": 1,
+  "passageText": "One passage or optional Listening transcript",
+  "questionsText": "Only this passage/part's questions",
+  "answersText": "Optional answer key"
+}
+```
 
-The import pipeline retains a sanitized HTML representation for HTML and DOCX
-sources while building structured text for passage and question analysis.
-Text imports use a line-number-only AI segmenter when regex splitting is not
-clean; AI identifies boundaries but never returns passage or question text.
-The source is sliced in code, then Stage 2 extracts question groups from each
-passage or listening part. Set `AI_SEGMENTER=auto` (default) to use AI only
-when regex reconciliation is incomplete, `always` to compare AI with regex,
-or `off` to use regex only. `AI_SEGMENTER_MODEL` defaults to `AI_MODEL`.
-Segmentation retries once with validation feedback and may use
-`AI_MODEL_FALLBACK` for one model fallback attempt.
-Headings, bold/italic spans, lists, and table rows are restored as semantic HTML
-in Reading passages. PDF text is extracted page-by-page; pages with little or no
-selectable text use local OCR through Poppler (`pdftoppm`) and Tesseract (English
-language data required). OCR is capped at 30 pages and 100 seconds per import.
-If those system tools are unavailable, scanned PDFs return an explicit setup
-error instead of being treated as empty. Matched PDF page references are carried
-through import review and saved with their passages.
+`testType` is `reading` or `listening`; `partIndex` is 1–3 for Reading and 1–4
+for Listening. `answersText` may be omitted. The response includes the exact
+`passageText`, creator-compatible `questionsHtml`, continuous `questionNumbers`,
+an ordered `answers` array (`{number, value}`), and `needsAnswerNumbers`.
+Missing answers are returned as empty strings and listed in
+`needsAnswerNumbers`. Admins and teachers are allowed; other roles are rejected.
+Each request is independent and rate-limited. Import-all actions make separate
+requests with at most three in flight, so one failed passage/part does not fail
+the others.
 
-Passage detection preserves source order and supports both passages followed
-immediately by their questions and documents that place all passages before the
-question sections. The regex splitter reconciles repeated explicit headings;
-when it is uncertain, the line-number-only segmenter can identify boundaries
-even without passage headings. Question ranges guide the section boundaries,
-but every imported title, passage, transcript, and question block is sliced
-from the supplied source. The model never copies or generates test text.
+The block importer sends only one passage/part and its questions per request.
+The model returns `questionGroups` (type, creator-token HTML, printed question
+numbers, and explicitly supplied answers); passage text is never returned by
+the model and is preserved directly from the request. The backend validates
+each group against the creator token syntax and the question numbers in the
+source text. Invalid groups are skipped with warnings when other groups are
+usable; malformed or wholly invalid output is retried up to twice. Missing
+answers remain blank and are listed in `needsAnswerNumbers`. On truncated
+output, the backend retries with smaller question chunks when it can split the
+text safely. `AI_IMPORT_MAX_BLOCK_CHARS` defaults to 50,000 total characters
+per block; `AI_IMPORT_BLOCK_TIMEOUT_MS` defaults to 120,000 milliseconds.
+`AI_PROVIDER` and `AI_MODEL` select the provider/model. Set
+`AI_PROVIDER=openai` with `OPENAI_API_KEY`, or `AI_PROVIDER=anthropic` with
+`ANTHROPIC_API_KEY`. Keys remain in the backend environment. Provider requests
+use temperature zero, and block text is not logged.
+
+`POST /admin/tests/extract-text` accepts one multipart `file` (`.docx`, `.pdf`,
+or `.txt`) and returns `{ "text": "...", "warnings": [] }`. This route extracts
+text locally only; it does not call an AI provider. The creator places the text
+in the active passage/transcript or Questions editor, as selected by the user.
+The former whole-file AI endpoint `/admin/tests/import-file` is no longer
+mounted. After review, the normal Reading and Listening save endpoints continue
+to write their existing test/passage/question structures.
 
 Question text is split into blocks at headings such as `Questions 14-18`,
 `Questions 14 to 18`, or `Question 14`. Each block receives one normal AI

@@ -2541,6 +2541,7 @@ module.exports = {
     MAX_FILE_SIZE,
     REQUEST_TIMEOUT_MS,
     TestImportError,
+    createProviderAdapter,
     extractTestFromFile,
     getMimeType,
     normalizeMimeType,

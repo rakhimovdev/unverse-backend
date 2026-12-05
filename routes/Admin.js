@@ -15,7 +15,8 @@ const WritingResult = require("../models/WritingResult");
 const { getAdminResults } = require("../controllers/resultController");
 const { normalizeStoredWritingResult } = require("../services/writingAssessmentService");
 const { serializeUser } = require("../utils/userSerializer");
-const createTestImportRouter = require("./testImport");
+const createTestImportBlockRouter = require("./testImportBlock");
+const createTestImportTextRouter = require("./testImportText");
 const mockUsersRouter = require("./mockUsers");
 const {
     applyProDuration,
@@ -49,7 +50,8 @@ const safeCount = async (Model, filter = {}) => {
 router.get("/results", auth, adminOnly, getAdminResults);
 router.use("/mock-users", mockUsersRouter);
 
-router.use("/tests/import-file", createTestImportRouter());
+router.use("/tests/import-block", createTestImportBlockRouter());
+router.use("/tests/extract-text", createTestImportTextRouter());
 
 // =====================
 // Admin: Search user by email
