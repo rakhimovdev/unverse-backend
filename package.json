@@ -1,7 +1,12 @@
 {
   "name": "back-end",
   "version": "1.0.0",
+  "private": true,
   "main": "index.js",
+  "engines": {
+    "node": ">=22.0.0",
+    "npm": ">=10.0.0"
+  },
   "scripts": {
     "test": "node --test tests/**/*.test.js",
     "test:writing": "node --test tests/writingAssessmentService.test.js",
@@ -11,7 +16,7 @@
   },
   "keywords": [],
   "author": "",
-  "license": "ISC",
+  "license": "MIT",
   "description": "",
   "dependencies": {
     "@anthropic-ai/sdk": "^1.14.0",
