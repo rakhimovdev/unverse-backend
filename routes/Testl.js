@@ -1,9 +1,9 @@
 const express = require("express");
-const fs = require("fs");
 const path = require("path");
 const mongoose = require("mongoose");
 const cloudinary = require("../config/cloudinary");
 const { upload, uploadDir } = require("../middleware/upload");
+const { localUploadPath, uploadMedia } = require("../utils/mediaStorage");
 const auth = require("../middleware/auth");
 const requireRoles = require("../middleware/requireRoles");
 const Listening = require("../models/Testl");
@@ -27,14 +27,6 @@ const canAccessAudience = (role, audience) => {
     const normalized = normalizeAudience(audience);
     if (role === "mooc") return normalized === "mooc";
     return normalized !== "mooc";
-};
-
-const canUseCloudinary = () => {
-    return Boolean(
-        process.env.CLOUDINARY_CLOUD_NAME &&
-        process.env.CLOUDINARY_API_KEY &&
-        process.env.CLOUDINARY_API_SECRET
-    );
 };
 
 const resolveBaseUrl = (req) => {
@@ -70,50 +62,17 @@ const getUploadedAudioPath = (value) => {
     }
 };
 
-const uploadAudioToCloudinary = async (file) => {
-    if (!file?.path) return null;
-    if (!canUseCloudinary()) return null;
-
-    const folder = process.env.CLOUDINARY_AUDIO_FOLDER || "ielts/listening/audio";
-
-    const result = await cloudinary.uploader.upload(file.path, {
-        resource_type: "video",
-        folder,
+const uploadAudioToCloudinary = (file) =>
+    uploadMedia(file, {
+        folder: process.env.CLOUDINARY_AUDIO_FOLDER || "ielts/listening/audio",
+        resourceType: "video",
     });
 
-    try {
-        await fs.promises.unlink(file.path);
-    } catch (err) {
-        console.warn("Audio temp file delete failed:", err.message);
-    }
-
-    return {
-        url: result.secure_url,
-        publicId: result.public_id,
-    };
-};
-
-const uploadImageToCloudinary = async (file) => {
-    if (!file?.path) return null;
-    if (!canUseCloudinary()) return null;
-
-    const folder = process.env.CLOUDINARY_IMAGE_FOLDER || "ielts/listening/images";
-
-    const result = await cloudinary.uploader.upload(file.path, {
-        folder,
+const uploadImageToCloudinary = (file) =>
+    uploadMedia(file, {
+        folder: process.env.CLOUDINARY_IMAGE_FOLDER || "ielts/listening/images",
+        resourceType: "image",
     });
-
-    try {
-        await fs.promises.unlink(file.path);
-    } catch (err) {
-        console.warn("Image temp file delete failed:", err.message);
-    }
-
-    return {
-        url: result.secure_url,
-        publicId: result.public_id,
-    };
-};
 
 const PART_IMAGE_FIELDS = Array.from({ length: 4 }, (_, index) => ({
     name: `imagePart${index}`,
@@ -183,13 +142,13 @@ router.post(
                         imagePath:
                             imageUpload || !imageFile
                                 ? null
-                                : `/uploads/${imageFile.filename}`,
+                                : localUploadPath(imageFile),
                         imageUrl: imageUpload?.url || null,
                         imagePublicId: imageUpload?.publicId || null,
                         audioPath:
                             audioUpload || !audioFile
                                 ? null
-                                : `/uploads/${audioFile.filename}`,
+                                : localUploadPath(audioFile),
                         audioUrl: audioUpload?.url || null,
                         audioPublicId: audioUpload?.publicId || null,
                     };
@@ -216,11 +175,11 @@ router.post(
                 audioPath:
                     mainAudioUpload || !mainAudioFile
                         ? null
-                        : `/uploads/${mainAudioFile.filename}`,
+                        : localUploadPath(mainAudioFile),
                 imagePath:
                     mainImageUpload || !mainImageFile
                         ? null
-                        : `/uploads/${mainImageFile.filename}`,
+                        : localUploadPath(mainImageFile),
                 imageUrl: mainImageUpload?.url || null,
                 imagePublicId: mainImageUpload?.publicId || null,
                 questions: parts[0]?.questions?.length ? parts[0].questions : questions,
@@ -234,7 +193,10 @@ router.post(
             res.json({ message: "✅ Listening test saqlandi", id: newTest._id });
         } catch (err) {
             console.error("Full uploadda xato:", err);
-            res.status(500).json({ message: "Full uploadda xato", error: err.message });
+            res.status(err.statusCode || 500).json({
+                message: "Full uploadda xato",
+                error: err.message,
+            });
         }
     }
 );

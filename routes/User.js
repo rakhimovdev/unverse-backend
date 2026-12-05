@@ -1,15 +1,12 @@
 const express = require("express");
 const router = express.Router();
 const bcrypt = require("bcrypt");
-const multer = require("multer");
-const dotenv = require("dotenv");
-const fs = require("fs");
-const path = require("path");
 
 const User = require("../models/User");
 const Test = require("../models/Test");
 const Score = require("../models/Score");
 const authMiddleware = require("../middleware/auth");
+const { upload } = require("../middleware/upload");
 const { signAuthToken } = require("../utils/jwt");
 const { serializeUser } = require("../utils/userSerializer");
 const {
@@ -22,11 +19,6 @@ const {
     normalizeUsername,
     normalizeWhitespace
 } = require("../utils/authValidation");
-
-dotenv.config();
-
-const uploadDir = path.join(__dirname, "..", "uploads");
-fs.mkdirSync(uploadDir, { recursive: true });
 
 // =====================
 // Role Middleware
@@ -43,20 +35,6 @@ function roleMiddleware(...roles) {
         next();
     };
 }
-
-// =====================
-// Multer (File Upload)
-// =====================
-const storage = multer.diskStorage({
-    destination: function (req, file, cb) {
-        cb(null, uploadDir);
-    },
-    filename: function (req, file, cb) {
-        cb(null, Date.now() + "-" + file.originalname);
-    },
-});
-
-const upload = multer({ storage });
 
 // =====================
 // Register (Teacher)

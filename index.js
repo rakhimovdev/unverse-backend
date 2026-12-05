@@ -54,7 +54,8 @@ app.use(cors({
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
-// 3. Static files (uploads)
+// 3. Static files (uploads) — legacy records created before Cloudinary.
+// Production should not rely on this folder; new uploads go to Cloudinary.
 app.use("/uploads", express.static(path.join(__dirname, "uploads")));
 
 // 4. Required env vars
@@ -63,6 +64,17 @@ const url = process.env.MONGO_URI;
 if (!url || !process.env.JWT_SECRET) {
     console.error("❌ Required environment variables are missing. Check MONGO_URI and JWT_SECRET.");
     process.exit(1);
+}
+
+// Uploaded media must never be kept on the deploy disk in production, so a
+// missing Cloudinary configuration is reported loudly at boot and every media
+// upload is rejected with 503 instead of falling back to the local folder.
+const { CLOUDINARY_ENV_VARS, canUseCloudinary } = require("./utils/mediaStorage");
+
+if (process.env.NODE_ENV === "production" && !canUseCloudinary()) {
+    console.warn(
+        `⚠️  Cloudinary is not configured (${CLOUDINARY_ENV_VARS.join(", ")}). Media uploads will be rejected until it is set.`
+    );
 }
 
 const getMongoConnectionTarget = (connectionString) => {

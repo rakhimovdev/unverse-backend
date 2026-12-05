@@ -1,8 +1,7 @@
 const router = require("express").Router();
-const fs = require("fs");
 const Test = require("../models/Test");
-const cloudinary = require("../config/cloudinary");
 const { upload } = require("../middleware/upload");
+const { localUploadPath, uploadMedia } = require("../utils/mediaStorage");
 const auth = require("../middleware/auth");
 const requireRoles = require("../middleware/requireRoles");
 const { getOptionalAuthPayload } = require("../utils/jwt");
@@ -37,23 +36,11 @@ const PASSAGE_IMAGE_FIELDS = Array.from({ length: 3 }, (_, index) => ({
     maxCount: 1
 }));
 
-const canUseCloudinary = () =>
-    Boolean(
-        process.env.CLOUDINARY_CLOUD_NAME &&
-        process.env.CLOUDINARY_API_KEY &&
-        process.env.CLOUDINARY_API_SECRET
-    );
-
-const uploadImageToCloudinary = async (file) => {
-    if (!file?.path || !canUseCloudinary()) return null;
-    const result = await cloudinary.uploader.upload(file.path, {
-        folder: process.env.CLOUDINARY_IMAGE_FOLDER || "ielts/reading/images"
+const uploadImageToCloudinary = (file) =>
+    uploadMedia(file, {
+        folder: process.env.CLOUDINARY_IMAGE_FOLDER || "ielts/reading/images",
+        resourceType: "image"
     });
-    await fs.promises.unlink(file.path).catch((error) => {
-        console.warn("Reading image temp file delete failed:", error.message);
-    });
-    return { url: result.secure_url, publicId: result.public_id };
-};
 
 const resolveBaseUrl = (req) => {
     if (process.env.BASE_URL) return process.env.BASE_URL.replace(/\/+$/, "");
@@ -148,7 +135,7 @@ router.post(
                         imagePath:
                             imageUpload || !imageFile
                                 ? null
-                                : `/uploads/${imageFile.filename}`,
+                                : localUploadPath(imageFile),
                         imageUrl: imageUpload?.url || null,
                         imagePublicId: imageUpload?.publicId || null,
                         testText: sanitizeTestHtml(p.testText || ""),
@@ -181,7 +168,9 @@ router.post(
         } catch (err) {
             console.error("UPLOAD TEST ERROR:", err);
             return res
-                .status(err.name === "ValidationError" ? 422 : 500)
+                .status(
+                    err.name === "ValidationError" ? 422 : err.statusCode || 500
+                )
                 .json({ error: err.message });
         }
     }
