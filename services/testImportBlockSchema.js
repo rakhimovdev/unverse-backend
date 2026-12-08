@@ -79,8 +79,9 @@ const questionGroupSchema = {
 const IMPORT_BLOCK_SCHEMA = {
     type: "object",
     additionalProperties: false,
-    required: ["questionGroups"],
+    required: ["formattedPassage", "questionGroups"],
     properties: {
+        formattedPassage: { type: "string" },
         questionGroups: {
             type: "array",
             items: questionGroupSchema

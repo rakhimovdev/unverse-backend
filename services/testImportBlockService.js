@@ -214,6 +214,38 @@ const normalizeGeneratedGroup = (group) => {
     return error ? { error } : { group: normalized };
 };
 
+const countWords = (value) =>
+    String(value || "").match(/[\p{L}\p{N}]+/gu)?.length || 0;
+
+const normalizeFormattedPassage = (input, generated) => {
+    const original = String(input.passageText || "");
+    if (!original.trim()) return { passageText: original, warning: null };
+
+    const formatted = typeof generated === "string"
+        ? generated.replace(/\r\n?/g, "\n").trim()
+        : "";
+    if (!formatted) {
+        return {
+            passageText: original,
+            warning: "The AI returned no formatted passage, so the supplied passage was kept."
+        };
+    }
+
+    const originalWords = countWords(original);
+    const ratio = originalWords ? countWords(formatted) / originalWords : 1;
+    if (ratio < 0.97 || ratio > 1.03) {
+        return {
+            passageText: original,
+            warning: "The AI passage differed from the supplied passage, so the supplied passage was kept."
+        };
+    }
+
+    return {
+        passageText: formatted,
+        warning: null
+    };
+};
+
 const validateBlock = (result, input) => {
     const warnings = [];
     const expectedNumbers = getExpectedNumbers(input.questionsText);
@@ -289,6 +321,9 @@ const validateBlock = (result, input) => {
 
     return {
         groups,
+        formattedPassage: typeof result?.formattedPassage === "string"
+            ? result.formattedPassage
+            : "",
         questionsHtml: groups.map((group) => group.html).join("\n"),
         questionNumbers,
         answers,
@@ -587,10 +622,14 @@ const createTestImportBlockService = ({
                 );
             }
             const answers = validationResult.answers;
+            const passage = normalizeFormattedPassage(
+                input,
+                validationResult.formattedPassage
+            );
             return {
                 testType: input.testType,
                 partIndex: input.partIndex,
-                passageText: input.passageText,
+                passageText: passage.passageText,
                 questionsHtml: sanitizeHtml(validationResult.questionsHtml, {
                     allowedTags: ALLOWED_HTML_TAGS,
                     allowedAttributes: {}
@@ -600,7 +639,9 @@ const createTestImportBlockService = ({
                 needsAnswerNumbers: answers
                     .filter(({ value }) => !value.trim())
                     .map(({ number }) => number),
-                warnings: validationResult.warnings
+                warnings: passage.warning
+                    ? [...validationResult.warnings, passage.warning]
+                    : validationResult.warnings
             };
         } catch (error) {
             if (controller.signal.aborted) {
@@ -623,6 +664,7 @@ const createTestImportBlockService = ({
 module.exports = {
     createTestImportBlockService,
     getExpectedNumbers,
+    normalizeFormattedPassage,
     normalizeQuestionType,
     normalizeInput,
     splitQuestionText,

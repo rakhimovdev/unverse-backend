@@ -95,12 +95,31 @@ const getExamForUser = async (userId) => {
     let exam = await MockExam.findOne({ user: userId });
     if (exam) return exam;
 
+    // Keep mock users from receiving the same test whenever other options exist.
+    const usedTestIds = new Set();
+    const existingExams = await MockExam.find({})
+        .select("listeningTest readingTest writingTest")
+        .lean();
+    for (const existing of existingExams) {
+        for (const reference of [existing.listeningTest, existing.readingTest, existing.writingTest]) {
+            if (reference) usedTestIds.add(String(reference));
+        }
+    }
+
+    const randomItem = (items) => items[Math.floor(Math.random() * items.length)];
+    const pickRandom = (tests, isUsable = () => true) => {
+        const usable = tests.filter(isUsable);
+        if (!usable.length) return null;
+        const unused = usable.filter((test) => !usedTestIds.has(String(test._id)));
+        return randomItem(unused.length ? unused : usable);
+    };
+
     const findCompleteObjectiveTest = async (Model, moduleType, filter = {}) => {
         const tests = await Model.find({
             audience: { $ne: "mooc" },
             ...filter
-        }).sort({ createdAt: -1 }).limit(50);
-        return tests.find((candidate) => {
+        }).limit(500);
+        return pickRandom(tests, (candidate) => {
             const graded = scoreObjectiveTest({
                 test: candidate,
                 answers: [],
@@ -120,7 +139,9 @@ const getExamForUser = async (userId) => {
         findCompleteObjectiveTest(Reading, "Reading", {
             $or: [{ mode: "full" }, { mode: { $exists: false } }]
         }),
-        Writing.findOne({ audience: { $ne: "mooc" } }).sort({ createdAt: -1 }).select("_id")
+        Writing.find({ audience: { $ne: "mooc" } })
+            .select("_id")
+            .then((tests) => pickRandom(tests))
     ]);
     if (!listeningTest || !readingTest || !writingTest) {
         throw new MockExamError("The mock IELTS exam is not configured with all three sections.", 503);

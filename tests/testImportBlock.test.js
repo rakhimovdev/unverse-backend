@@ -52,6 +52,53 @@ test("imports a valid single block and flags missing answers", async () => {
     assert.deepEqual(result.needsAnswerNumbers, [1, 2]);
 });
 
+test("formats the passage and the questions in one AI response", async () => {
+    let prompt = "";
+    const importBlock = makeService(async ({ text }) => {
+        prompt = text;
+        return {
+            content: JSON.stringify(validOutput({
+                formattedPassage: "Exact passage.\n\nKeep this line."
+            }))
+        };
+    });
+
+    const result = await importBlock(requestBlock);
+
+    assert.match(prompt, /formattedPassage/);
+    assert.equal(result.passageText, "Exact passage.\n\nKeep this line.");
+    assert.deepEqual(result.questionNumbers, [1, 2]);
+});
+
+test("keeps the supplied passage when the AI changes its wording", async () => {
+    const importBlock = makeService(async () => ({
+        content: JSON.stringify(validOutput({
+            formattedPassage: "A completely different passage."
+        }))
+    }));
+
+    const result = await importBlock(requestBlock);
+
+    assert.equal(result.passageText, requestBlock.passageText);
+    assert.match(result.warnings.join(" "), /supplied passage was kept/i);
+});
+
+test("returns an empty passage when no passage was supplied", async () => {
+    const importBlock = makeService(async () => ({
+        content: JSON.stringify(validOutput({ formattedPassage: "" }))
+    }));
+
+    const result = await importBlock({
+        testType: "listening",
+        partIndex: 1,
+        passageText: "",
+        questionsText: requestBlock.questionsText
+    });
+
+    assert.equal(result.passageText, "");
+    assert.deepEqual(result.questionNumbers, [1, 2]);
+});
+
 test("retries invalid JSON twice before returning a block error", async () => {
     let calls = 0;
     const attempts = [];
