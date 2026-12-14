@@ -21,6 +21,7 @@ const AuthRouter = require("./routes/Auth");
 const Results = require("./routes/Results");
 const Teacher = require("./routes/Teacher");
 const MockExam = require("./routes/mockExam");
+const createAiAnswerFillRouter = require("./routes/aiAnswerFill");
 const { startExpiryMonitor } = require("./services/mockExamService");
 const PORT = process.env.PORT || 5000;
 
@@ -187,6 +188,7 @@ app.use("/admin", Admin);
 app.use("/ai", AiWriting);
 app.use("/api/writing", WritingAi);
 app.use("/results", Results);
+app.use("/teacher/tests/ai-fill-answers", createAiAnswerFillRouter());
 app.use("/teacher", Teacher);
 app.use("/mock-exam", MockExam);
 app.use('/api/click', clickRoutes)

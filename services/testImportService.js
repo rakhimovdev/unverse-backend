@@ -522,6 +522,7 @@ const createProviderAdapter = ({
     systemPrompt,
     responseSchema,
     schemaName,
+    maxOutputTokens,
     openaiClient,
     anthropicClient
 }) => {
@@ -546,7 +547,8 @@ const createProviderAdapter = ({
             model,
             systemPrompt,
             responseSchema,
-            schemaName
+            schemaName,
+            ...(maxOutputTokens ? { maxOutputTokens } : {})
         });
     }
 
@@ -570,7 +572,8 @@ const createProviderAdapter = ({
             client,
             model,
             systemPrompt,
-            responseSchema
+            responseSchema,
+            ...(maxOutputTokens ? { maxOutputTokens } : {})
         });
     }
 
