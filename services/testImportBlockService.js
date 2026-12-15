@@ -6,13 +6,20 @@ const {
     TestImportError
 } = require("./testImportService");
 const {
+    GAP_FILL_TOKEN_NAMES,
     IMPORT_BLOCK_SCHEMA,
     QUESTION_GROUP_SCHEMA,
     QUESTION_TOKEN_NAMES,
+    QUESTION_TYPE_TOKEN_ALIASES,
     QUESTION_TYPE_TOKEN_MAP,
     QUESTION_TYPES
 } = require("./testImportBlockSchema");
 const { BLOCK_SYSTEM_PROMPT, buildBlockPrompt } = require("./testImportBlockPrompts");
+const {
+    applyQuestionFormatting,
+    buildPassageHtml,
+    cleanQuestionGroupHtml
+} = require("./testImportBlockFormatting");
 
 const ajv = new Ajv({ allErrors: true });
 const validateQuestionGroupSchema = ajv.compile(QUESTION_GROUP_SCHEMA);
@@ -112,16 +119,29 @@ const QUESTION_TYPE_ALIASES = new Map(
 const normalizeQuestionType = (value) =>
     QUESTION_TYPE_ALIASES.get(normalizeTypeName(value)) || null;
 
+// A checkbox token covers as many answers as its max value (2 or 3). Every
+// other token covers exactly one answer slot.
+const getTokenAnswerCount = (name, rawOptions = "") => {
+    if (name === "matching-example") return 0;
+    if (name === "checkbox") {
+        const max = Number.parseInt(rawOptions.split(/:(.*)/s)[0], 10);
+        return Number.isInteger(max) && max > 0 ? max : 1;
+    }
+    return 1;
+};
+
 const validateTokens = (html, expectedCount) => {
     const tokens = [...String(html).matchAll(TOKEN_PATTERN)].map((match) => match[1]);
     let questionCount = 0;
+    let tokenCount = 0;
     for (const rawToken of tokens) {
         const [name, rawOptions = ""] = rawToken.split(/:(.*)/s);
         if (!QUESTION_TOKEN_NAMES.has(name)) {
             return "The response contains a token not supported by the creator.";
         }
         if (name === "matching-example") continue;
-        questionCount += 1;
+        tokenCount += 1;
+        questionCount += getTokenAnswerCount(name, rawOptions);
         if (name === "mcq") {
             const choices = rawOptions.split(":")[0].split("|").filter(Boolean);
             if (choices.length !== 4) return "MCQ tokens must have exactly four options.";
@@ -138,13 +158,226 @@ const validateTokens = (html, expectedCount) => {
             rawOptions.split(":")[0].split("|").filter(Boolean).length < 2
         ) {
             return "Diagram select tokens must include at least two options.";
-        } else if (name === "checkbox" && !["2", "3"].includes(rawOptions.trim())) {
-            return "Checkbox tokens must request two or three answers.";
+        } else if (name === "checkbox") {
+            const [rawMax, rawChoices = ""] = rawOptions.split(/:(.*)/s);
+            if (!["2", "3"].includes(rawMax.trim())) {
+                return "Checkbox tokens must request two or three answers.";
+            }
+            if (rawChoices &&
+                rawChoices.split("|").filter(Boolean).length < 2) {
+                return "Checkbox tokens must list at least two options.";
+            }
         }
     }
-    return questionCount === expectedCount
+    return questionCount === expectedCount || tokenCount === expectedCount
         ? null
-        : `The response has ${questionCount} question tokens for ${expectedCount} question numbers.`;
+        : `The response has ${tokenCount} question tokens for ${expectedCount} question numbers.`;
+};
+
+const NUMBER_WORDS = {
+    ONE: 1,
+    TWO: 2,
+    THREE: 3,
+    FOUR: 4,
+    FIVE: 5,
+    SIX: 6,
+    SEVEN: 7,
+    EIGHT: 8,
+    NINE: 9,
+    TEN: 10
+};
+const parseNumber = (value) => {
+    const normalized = String(value || "").toUpperCase();
+    return NUMBER_WORDS[normalized] || (Number.isInteger(Number(normalized)) ? Number(normalized) : null);
+};
+
+// Read the word limit from the group's instruction text. The creator encodes the
+// limit in the token, so the importer must derive the same value from the wording.
+const parseInstructionWordLimit = (text) => {
+    const clean = String(text || "")
+        .replace(/<[^>]*>/g, " ")
+        .replace(/&nbsp;|&#160;/gi, " ")
+        .replace(/\s+/g, " ");
+    const andNumber = /\band\/or\s+(?:a\s+)?number\b/i.test(clean);
+
+    const noMoreThan = clean.match(
+        /(?:NO MORE THAN|UP TO|A MAXIMUM OF)\s+(ONE|TWO|THREE|FOUR|FIVE|SIX|SEVEN|EIGHT|NINE|TEN|\d{1,2})\s+WORDS?\b/i
+    );
+    if (noMoreThan) {
+        const words = parseNumber(noMoreThan[1]);
+        return words ? { words, andNumber } : null;
+    }
+
+    const only = clean.match(
+        /\b(ONE|TWO|THREE|FOUR|FIVE|SIX|SEVEN|EIGHT|NINE|TEN|\d{1,2})\s+WORDS?\s+ONLY\b/i
+    );
+    if (only) {
+        const words = parseNumber(only[1]);
+        return words ? { words, andNumber } : null;
+    }
+
+    if (/\bONE\s+WORD\s+AND\/OR\s+A\s+NUMBER\b/i.test(clean)) {
+        return { words: 1, andNumber: true };
+    }
+
+    return null;
+};
+
+const formatWordLimit = ({ words, andNumber }) => {
+    const base = words === 1 ? "ONE WORD" : `NO MORE THAN ${words} WORDS`;
+    return andNumber ? `${base} AND/OR A NUMBER` : base;
+};
+
+const WORD_LIMIT_TOKEN_NAMES = new Set(
+    [...GAP_FILL_TOKEN_NAMES].filter((name) => name !== "short")
+);
+
+const buildGapFillToken = (tokenName, wordLimit) => {
+    if (!wordLimit) return `[[${tokenName}]]`;
+    return `[[${tokenName}:words=${wordLimit.words}${wordLimit.andNumber ? ":and-number" : ""}]]`;
+};
+
+// Normalize equivalent gap-fill tokens to the declared type and take the word
+// limit from the instruction text. Runs before validation, so a token that
+// differs only in its name or word limit is corrected instead of rejected.
+const normalizeGroupTokens = (group) => {
+    const expectedToken = QUESTION_TYPE_TOKEN_MAP[group.type];
+    const aliases = QUESTION_TYPE_TOKEN_ALIASES[group.type];
+    if (!expectedToken || !aliases || !GAP_FILL_TOKEN_NAMES.has(expectedToken)) {
+        return { html: group.html, warnings: [] };
+    }
+
+    const wordLimit = parseInstructionWordLimit(group.html);
+    const supportsWordLimit = WORD_LIMIT_TOKEN_NAMES.has(expectedToken);
+    const warnings = [];
+    let changed = false;
+
+    const html = group.html.replace(TOKEN_PATTERN, (full, rawToken) => {
+        const [name, rawOptions = ""] = rawToken.split(/:(.*)/s);
+        if (!GAP_FILL_TOKEN_NAMES.has(name)) return full;
+        if (name === expectedToken) {
+            if (!supportsWordLimit || !wordLimit) return full;
+            const rawLimit = rawOptions.match(/(?:^|:)words=(\d+)\b/i);
+            const rawAndNumber = /(?:^|:)and-number\b/i.test(rawOptions);
+            if (rawLimit &&
+                Number(rawLimit[1]) === wordLimit.words &&
+                rawAndNumber === wordLimit.andNumber) {
+                return full;
+            }
+        }
+
+        const replacement = buildGapFillToken(
+            expectedToken,
+            supportsWordLimit ? wordLimit : null
+        );
+        if (replacement !== full) {
+            changed = true;
+        }
+        return replacement;
+    });
+
+    if (!changed) return { html: group.html, warnings: [] };
+
+    if (wordLimit && supportsWordLimit) {
+        warnings.push(
+            `The word limit was corrected to ${formatWordLimit(wordLimit)}.`
+        );
+    }
+    warnings.push(
+        `Gap tokens were normalized to ${expectedToken} for the declared type.`
+    );
+    return { html, warnings };
+};
+
+const GAP_TOKEN_TYPES = {
+    input: "Input",
+    short: "Short answer",
+    note: "Note completion (2 words)",
+    sentence: "Sentence completion",
+    table: "Table completion",
+    "flow-chart": "Flow-chart completion",
+    summary: "Summary completion"
+};
+const OTHER_TOKEN_TYPES = {
+    mc: "Multiple choice",
+    mcq: "MCQ (matnli)",
+    "matching-headings": "Matching headings",
+    "matching-information": "Matching information",
+    "matching-features": "Matching features",
+    "matching-sentence-endings": "Matching sentence endings",
+    tfng: "T/F/NG",
+    ynng: "Y/N/NG",
+    "diagram-label": "Diagram label",
+    "summary-with-list": "Summary (word list)"
+};
+const getTokenFamily = (name) =>
+    GAP_FILL_TOKEN_NAMES.has(name) ? "gap" : name;
+
+// A model sometimes puts questions of different types into one group. Such a
+// group used to be rejected as a whole, which removed every number it covered.
+// Split it by token type so each part can be imported when it is valid.
+const splitMixedGroup = (group) => {
+    if (group.type === "Matching example") return null;
+    const matches = [...group.html.matchAll(TOKEN_PATTERN)];
+    const entries = matches.map((match) => {
+        const [name, rawOptions = ""] = match[1].split(/:(.*)/s);
+        return { match, name, count: getTokenAnswerCount(name, rawOptions) };
+    });
+    const questionEntries = entries.filter((entry) => entry.count > 0);
+    const tokenNames = questionEntries.map((entry) => entry.name);
+    const answerSlots = questionEntries.reduce(
+        (total, entry) => total + entry.count,
+        0
+    );
+    const useSlots = answerSlots === group.questionNumbers.length;
+    if (!questionEntries.length ||
+        (!useSlots && questionEntries.length !== group.questionNumbers.length) ||
+        tokenNames.some((name) => !QUESTION_TOKEN_NAMES.has(name))) {
+        return null;
+    }
+    const families = new Set(tokenNames.map((name) => getTokenFamily(name)));
+    if (families.size < 2) return null;
+
+    const prefix = group.html.slice(0, matches[0].index);
+    const buckets = new Map();
+    let previousEnd = matches[0].index;
+    let questionIndex = 0;
+
+    entries.forEach(({ match, name, count }) => {
+        const end = match.index + match[0].length;
+        const segment = group.html.slice(previousEnd, end);
+        previousEnd = end;
+        if (!count) return;
+        const slots = useSlots ? count : 1;
+        const family = getTokenFamily(name);
+        if (!buckets.has(family)) {
+            buckets.set(family, {
+                type: GAP_TOKEN_TYPES[name] || OTHER_TOKEN_TYPES[name] || group.type,
+                html: [],
+                questionNumbers: [],
+                answers: []
+            });
+        }
+        const bucket = buckets.get(family);
+        bucket.html.push(segment);
+        const numbers = group.questionNumbers.slice(
+            questionIndex,
+            questionIndex + slots
+        );
+        questionIndex += slots;
+        numbers.forEach((number) => {
+            bucket.questionNumbers.push(number);
+            const answer = group.answers.find((item) => item.number === number);
+            if (answer) bucket.answers.push(answer);
+        });
+    });
+
+    return [...buckets.values()].map((bucket) => ({
+        type: bucket.type,
+        html: prefix + bucket.html.join(""),
+        questionNumbers: bucket.questionNumbers,
+        answers: bucket.answers
+    }));
 };
 
 const validateGroup = (group) => {
@@ -168,9 +401,16 @@ const validateGroup = (group) => {
         .map((match) => match[1].split(":", 1)[0])
         .filter((name) => name !== "matching-example");
     const expectedToken = QUESTION_TYPE_TOKEN_MAP[group.type];
-    if (group.type !== "Matching example" &&
-        tokenNames.some((name) => name !== expectedToken)) {
-        return "Question tokens do not match the declared question type.";
+    const allowedTokens = QUESTION_TYPE_TOKEN_ALIASES[group.type] ||
+        new Set([expectedToken]);
+    const wrongTokens = [...new Set(
+        tokenNames.filter((name) => !allowedTokens.has(name))
+    )];
+    if (group.type !== "Matching example" && wrongTokens.length) {
+        return "Question tokens do not match the declared question type: " +
+            `expected [[${expectedToken}]] but found ${wrongTokens
+                .map((name) => `[[${name}]]`)
+                .join(", ")}.`;
     }
     if (group.type === "Matching example" &&
         [...group.html.matchAll(TOKEN_PATTERN)].some(
@@ -188,6 +428,14 @@ const validateGroup = (group) => {
     }
 
     return validateTokens(group.html, group.questionNumbers.length);
+};
+
+const normalizeSingleGroup = (normalized) => {
+    const { html, warnings } = normalizeGroupTokens(normalized);
+    normalized.html = cleanQuestionGroupHtml(normalized.type, html);
+
+    const error = validateGroup(normalized);
+    return error ? { error } : { group: normalized, warnings };
 };
 
 const normalizeGeneratedGroup = (group) => {
@@ -210,8 +458,31 @@ const normalizeGeneratedGroup = (group) => {
             : []
     };
 
-    const error = validateGroup(normalized);
-    return error ? { error } : { group: normalized };
+    const parts = splitMixedGroup(normalized);
+    if (!parts) return normalizeSingleGroup(normalized);
+
+    const groups = [];
+    const warnings = [];
+    const errors = [];
+    parts.forEach((part) => {
+        const result = normalizeSingleGroup(part);
+        if (result.error) {
+            errors.push(result.error);
+            return;
+        }
+        groups.push(result.group);
+        warnings.push(...(result.warnings || []));
+    });
+
+    if (!groups.length) {
+        return {
+            error: errors.join(" ") || "No valid question group parts were returned."
+        };
+    }
+    if (errors.length) {
+        warnings.push(`One part of a mixed group was skipped: ${errors.join(" ")}`);
+    }
+    return { groups, warnings };
 };
 
 const countWords = (value) =>
@@ -225,10 +496,9 @@ const normalizeFormattedPassage = (input, generated) => {
         ? generated.replace(/\r\n?/g, "\n").trim()
         : "";
     if (!formatted) {
-        return {
-            passageText: original,
-            warning: "The AI returned no formatted passage, so the supplied passage was kept."
-        };
+        // The passage is formatted from annotation marks now; an empty
+        // formattedPassage is expected and is not a problem.
+        return { passageText: original, warning: null };
     }
 
     const originalWords = countWords(original);
@@ -246,6 +516,44 @@ const normalizeFormattedPassage = (input, generated) => {
     };
 };
 
+const htmlToPlainText = (html) =>
+    String(html || "")
+        .replace(/<br\s*\/?>/gi, " ")
+        .replace(/<\/(?:p|li|tr|h3)>/gi, " ")
+        .replace(/<[^>]*>/g, " ")
+        .replace(/&nbsp;|&#160;/gi, " ")
+        .replace(/&amp;/gi, "&")
+        .replace(/&lt;/gi, "<")
+        .replace(/&gt;/gi, ">")
+        .replace(/\s+/g, " ")
+        .trim();
+
+const formatQuestionNumbers = (numbers) => {
+    const sorted = [...new Set(numbers)].sort((a, b) => a - b);
+    const parts = [];
+    let start = null;
+    let previous = null;
+
+    sorted.forEach((number) => {
+        if (start === null) {
+            start = number;
+            previous = number;
+            return;
+        }
+        if (number === previous + 1) {
+            previous = number;
+            return;
+        }
+        parts.push(start === previous ? `${start}` : `${start}-${previous}`);
+        start = number;
+        previous = number;
+    });
+    if (start !== null) {
+        parts.push(start === previous ? `${start}` : `${start}-${previous}`);
+    }
+    return parts.join(", ");
+};
+
 const validateBlock = (result, input) => {
     const warnings = [];
     const expectedNumbers = getExpectedNumbers(input.questionsText);
@@ -254,26 +562,49 @@ const validateBlock = (result, input) => {
     const groups = [];
     const candidates = Array.isArray(result?.questionGroups) ? result.questionGroups : [];
 
+    const skippedGroupWarning = (index, candidate, error) => {
+        const numbers = Array.isArray(candidate?.questionNumbers)
+            ? candidate.questionNumbers.filter(Number.isInteger)
+            : [];
+        const label = numbers.length
+            ? `Question group ${index + 1} (questions ${formatQuestionNumbers(numbers)}) was skipped: ${error}`
+            : `Question group ${index + 1} was skipped: ${error}`;
+        const text = htmlToPlainText(candidate?.html);
+        return text
+            ? `${label} Add it manually: ${text}`
+            : label;
+    };
+
     candidates.forEach((candidate, index) => {
         const normalized = normalizeGeneratedGroup(candidate);
         if (normalized.error) {
-            warnings.push(`Question group ${index + 1}: ${normalized.error}`);
+            warnings.push(skippedGroupWarning(index, candidate, normalized.error));
             return;
         }
 
-        const { group } = normalized;
-        const isExample = group.type === "Matching example";
-        const outOfRange = !isExample && expectedSet.size > 0 &&
-            group.questionNumbers.some((number) => !expectedSet.has(number));
-        const alreadyClaimed = group.questionNumbers.some((number) =>
-            claimedNumbers.has(number)
-        );
-        if (outOfRange || alreadyClaimed) {
-            warnings.push(`Question group ${index + 1}: question numbers are out of range or duplicated.`);
-            return;
-        }
-        group.questionNumbers.forEach((number) => claimedNumbers.add(number));
-        groups.push(group);
+        (normalized.warnings || []).forEach((warning) => {
+            warnings.push(`Question group ${index + 1}: ${warning}`);
+        });
+
+        const parts = normalized.groups || (normalized.group ? [normalized.group] : []);
+        parts.forEach((group) => {
+            const isExample = group.type === "Matching example";
+            const outOfRange = !isExample && expectedSet.size > 0 &&
+                group.questionNumbers.some((number) => !expectedSet.has(number));
+            const alreadyClaimed = group.questionNumbers.some((number) =>
+                claimedNumbers.has(number)
+            );
+            if (outOfRange || alreadyClaimed) {
+                warnings.push(skippedGroupWarning(
+                    index,
+                    candidate,
+                    "question numbers are out of range or duplicated."
+                ));
+                return;
+            }
+            group.questionNumbers.forEach((number) => claimedNumbers.add(number));
+            groups.push(group);
+        });
     });
 
     const questionNumbers = [...claimedNumbers].sort((a, b) => a - b);
@@ -324,6 +655,12 @@ const validateBlock = (result, input) => {
         formattedPassage: typeof result?.formattedPassage === "string"
             ? result.formattedPassage
             : "",
+        passageFormat: result?.passageFormat && typeof result.passageFormat === "object"
+            ? result.passageFormat
+            : null,
+        questionsFormat: result?.questionsFormat && typeof result.questionsFormat === "object"
+            ? result.questionsFormat
+            : null,
         questionsHtml: groups.map((group) => group.html).join("\n"),
         questionNumbers,
         answers,
@@ -438,6 +775,12 @@ const mergeSplitResults = (results) => {
     );
     return {
         ...results[0],
+        passageFormat: results.find((result) => result.passageFormat)?.passageFormat || null,
+        questionsFormat: {
+            boldPhrases: [...new Set(results.flatMap(
+                (result) => result.questionsFormat?.boldPhrases || []
+            ))]
+        },
         questionsHtml: results.map((result) => result.questionsHtml).filter(Boolean).join("\n"),
         questionNumbers,
         answers: questionNumbers.map((number) =>
@@ -626,11 +969,26 @@ const createTestImportBlockService = ({
                 input,
                 validationResult.formattedPassage
             );
+            const passageHtml = sanitizeHtml(
+                buildPassageHtml(input.passageText, validationResult.passageFormat),
+                {
+                    allowedTags: ["p", "h3", "strong", "span", "br"],
+                    allowedAttributes: { span: ["class"] },
+                    allowedClasses: {
+                        span: ["highlight-bold", "highlight-large"]
+                    }
+                }
+            );
+            const formattedQuestionsHtml = applyQuestionFormatting(
+                validationResult.questionsHtml,
+                validationResult.questionsFormat
+            );
             return {
                 testType: input.testType,
                 partIndex: input.partIndex,
                 passageText: passage.passageText,
-                questionsHtml: sanitizeHtml(validationResult.questionsHtml, {
+                passageHtml,
+                questionsHtml: sanitizeHtml(formattedQuestionsHtml, {
                     allowedTags: ALLOWED_HTML_TAGS,
                     allowedAttributes: {}
                 }),
@@ -663,10 +1021,13 @@ const createTestImportBlockService = ({
 
 module.exports = {
     createTestImportBlockService,
+    formatQuestionNumbers,
     getExpectedNumbers,
     normalizeFormattedPassage,
+    normalizeGeneratedGroup,
     normalizeQuestionType,
     normalizeInput,
+    parseInstructionWordLimit,
     splitQuestionText,
     validateBlock
 };
